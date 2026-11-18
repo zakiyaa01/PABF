@@ -18,6 +18,8 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.*;
 
 @Service
@@ -44,20 +46,57 @@ public class PresensiService {
     @Value("${app.presensi.enforce-device-binding:true}")
     private boolean enforceDeviceBinding;
 
-    // Time window definitions (Asia/Jakarta)
-    private static final LocalTime SUBUH_START = LocalTime.of(4, 0);
-    private static final LocalTime SUBUH_END = LocalTime.of(6, 0);
-    private static final LocalTime SUBUH_GRACE = LocalTime.of(6, 15);
+    // Timezone & Server Time Window Definitions (Asia/Jakarta / WIB)
+    public static final ZoneId ZONE_WIB = ZoneId.of("Asia/Jakarta");
 
-    private static final LocalTime MALAM_START = LocalTime.of(18, 0);
-    private static final LocalTime MALAM_END = LocalTime.of(20, 30);
-    private static final LocalTime MALAM_GRACE = LocalTime.of(20, 45);
+    // Presensi Subuh: 04.00 - 06.00 WIB
+    public static final LocalTime SUBUH_START = LocalTime.of(4, 0, 0);
+    public static final LocalTime SUBUH_END = LocalTime.of(6, 0, 59, 999_999_999);
+
+    // Presensi Malam: 18.00 - 20.30 WIB
+    public static final LocalTime MALAM_START = LocalTime.of(18, 0, 0);
+    public static final LocalTime MALAM_END = LocalTime.of(20, 30, 59, 999_999_999);
+
+    /**
+     * Validasi waktu presensi berbasis Server Time (WIB).
+     * Subuh: 04.00 - 06.00 WIB.
+     * Malam: 18.00 - 20.30 WIB.
+     */
+    public void validateTimeWindow(LocalTime currentTime, Presensi.JenisPresensi jenisPresensi) {
+        if (!enforceTimeWindow) {
+            return;
+        }
+        if (jenisPresensi == Presensi.JenisPresensi.SUBUH) {
+            if (currentTime.isBefore(SUBUH_START) || currentTime.isAfter(SUBUH_END)) {
+                throw new RuntimeException("Presensi Subuh hanya dapat dilakukan pada pukul 04.00–06.00 WIB.");
+            }
+        } else if (jenisPresensi == Presensi.JenisPresensi.MALAM) {
+            if (currentTime.isBefore(MALAM_START) || currentTime.isAfter(MALAM_END)) {
+                throw new RuntimeException("Presensi Malam hanya dapat dilakukan pada pukul 18.00–20.30 WIB.");
+            }
+        }
+    }
 
     @Transactional
+    public Presensi submitPresensi(PresensiRequest request) {
+        return submitPresensi(request, (String) null);
+    }
+
+    @Deprecated
+    @Transactional
     public Presensi submitPresensi(PresensiRequest request, boolean bypassTimeGate) {
-        // 1. Identify User
+        // Mekanisme bypass dihapus/diabaikan secara permanen demi kepatuhan keamanan
+        return submitPresensi(request, (String) null);
+    }
+
+    @Transactional
+    public Presensi submitPresensi(PresensiRequest request, String authenticatedEmail) {
+        // 1. Identify User dari sesi terautentikasi (JWT) / Database
         User user = null;
-        if (request.getNim() != null && !request.getNim().trim().isEmpty()) {
+        if (authenticatedEmail != null && !authenticatedEmail.trim().isEmpty()) {
+            user = userRepository.findByEmail(authenticatedEmail.trim()).orElse(null);
+        }
+        if (user == null && request.getNim() != null && !request.getNim().trim().isEmpty()) {
             user = userRepository.findByNim(request.getNim().trim()).orElse(null);
         }
         if (user == null && request.getUserId() != null) {
@@ -65,6 +104,14 @@ public class PresensiService {
         }
         if (user == null) {
             throw new RuntimeException("Penghuni tidak ditemukan di database!");
+        }
+
+        // Keamanan anti-spoofing: jika user terautentikasi lewat JWT, cegah request memakai NIM pengguna lain
+        if (authenticatedEmail != null && !authenticatedEmail.trim().isEmpty() &&
+                request.getNim() != null && !request.getNim().trim().isEmpty()) {
+            if (!user.getNim().equalsIgnoreCase(request.getNim().trim())) {
+                throw new SecurityException("Pelanggaran Keamanan: Anda tidak diizinkan melakukan presensi menggunakan akun penghuni lain!");
+            }
         }
 
         if (Boolean.FALSE.equals(user.getIsActive())) {
@@ -91,11 +138,12 @@ public class PresensiService {
             }
         }
 
-        LocalDate today = LocalDate.now();
-        LocalDateTime now = LocalDateTime.now();
-        LocalTime currentTime = now.toLocalTime();
+        // 4. Server Time-Gated Window (Zona Waktu Asia/Jakarta secara konsisten)
+        ZonedDateTime nowWib = ZonedDateTime.now(ZONE_WIB);
+        LocalDate today = nowWib.toLocalDate();
+        LocalDateTime now = nowWib.toLocalDateTime();
+        LocalTime currentTime = nowWib.toLocalTime();
 
-        // 4. Determine Jenis Presensi & Server Time-Gated Window
         Presensi.JenisPresensi jenisPresensi;
         if (request.getJenisPresensi() != null && request.getJenisPresensi().equalsIgnoreCase("MALAM")) {
             jenisPresensi = Presensi.JenisPresensi.MALAM;
@@ -103,23 +151,8 @@ public class PresensiService {
             jenisPresensi = Presensi.JenisPresensi.SUBUH;
         }
 
-        Presensi.StatusPresensi initialStatus = Presensi.StatusPresensi.Hadir;
-
-        if (enforceTimeWindow && !bypassTimeGate) {
-            if (jenisPresensi == Presensi.JenisPresensi.SUBUH) {
-                if (currentTime.isBefore(SUBUH_START) || currentTime.isAfter(SUBUH_GRACE)) {
-                    throw new RuntimeException("Presensi Subuh ditutup! Jadwal aktif: 04.00 - 06.00 WIB (Toleransi keterlambatan hingga 06.15 WIB). Waktu server saat ini: " + currentTime.toString().substring(0, 5) + " WIB");
-                } else if (currentTime.isAfter(SUBUH_END)) {
-                    initialStatus = Presensi.StatusPresensi.Terlambat;
-                }
-            } else {
-                if (currentTime.isBefore(MALAM_START) || currentTime.isAfter(MALAM_GRACE)) {
-                    throw new RuntimeException("Presensi Malam ditutup! Jadwal aktif: 18.00 - 20.30 WIB (Toleransi keterlambatan hingga 20.45 WIB). Waktu server saat ini: " + currentTime.toString().substring(0, 5) + " WIB");
-                } else if (currentTime.isAfter(MALAM_END)) {
-                    initialStatus = Presensi.StatusPresensi.Terlambat;
-                }
-            }
-        }
+        // Validasi waktu server: Menolak presensi jika di luar jadwal
+        validateTimeWindow(currentTime, jenisPresensi);
 
         // 5. Auto-Lock & Duplicate Presence Prevention
         Optional<Presensi> existing = presensiRepository.findByUserIdAndTanggalAndJenisPresensi(
@@ -130,26 +163,41 @@ public class PresensiService {
                     jenisPresensi + " untuk hari ini (" + today + ")!");
         }
 
-        // 6. Multi-Layered Location Validation (Haversine Formula Geofencing)
-        Gedung gedung = (user.getKamar() != null && user.getKamar().getGedung() != null)
-                ? user.getKamar().getGedung()
-                : null;
+        // 6. Validasi Geofencing Berdasarkan Gedung Asrama Penghuni
+        // Identifikasi gedung asrama tempat penghuni terdaftar: user -> kamar -> gedung
+        if (user.getKamar() == null || user.getKamar().getGedung() == null) {
+            throw new RuntimeException("Koordinat gedung asrama belum tersedia. Silakan hubungi administrator.");
+        }
 
-        double centerLat = gedung != null && gedung.getLatitude() != null ? gedung.getLatitude().doubleValue() : -0.914231;
-        double centerLon = gedung != null && gedung.getLongitude() != null ? gedung.getLongitude().doubleValue() : 100.466012;
-        double maxRadius = gedung != null && gedung.getRadiusMeter() != null ? gedung.getRadiusMeter() : 50.0;
-        String namaGedung = gedung != null ? gedung.getNama() : "Asrama UNAND";
+        Gedung gedung = user.getKamar().getGedung();
+        if (gedung.getLatitude() == null || gedung.getLongitude() == null) {
+            throw new RuntimeException("Koordinat gedung asrama belum tersedia. Silakan hubungi administrator.");
+        }
 
-        double userLat = request.getLatitude() != null ? request.getLatitude().doubleValue() : centerLat;
-        double userLon = request.getLongitude() != null ? request.getLongitude().doubleValue() : centerLon;
+        // Validasi ketersediaan koordinat GPS dari penghuni
+        if (request.getLatitude() == null || request.getLongitude() == null) {
+            throw new RuntimeException("Aktifkan GPS atau izinkan akses lokasi pada browser untuk melakukan presensi.");
+        }
 
+        double userLat = request.getLatitude().doubleValue();
+        double userLon = request.getLongitude().doubleValue();
+
+        // Validasi koordinat tidak di luar batas geografis atau default (0,0)
+        if (userLat < -90.0 || userLat > 90.0 || userLon < -180.0 || userLon > 180.0 || (userLat == 0.0 && userLon == 0.0)) {
+            throw new RuntimeException("Aktifkan GPS atau izinkan akses lokasi pada browser untuk melakukan presensi.");
+        }
+
+        double centerLat = gedung.getLatitude().doubleValue();
+        double centerLon = gedung.getLongitude().doubleValue();
+        String namaGedung = gedung.getNama() != null ? gedung.getNama() : "Gedung Asrama";
+
+        // Hitung jarak menggunakan rumus Haversine
         double distance = calculateHaversineDistanceMeters(centerLat, centerLon, userLat, userLon);
+        final double MAX_RADIUS = 50.0; // Maksimal 50 meter
 
-        if (enforceGeofence && !bypassTimeGate && distance > maxRadius) {
-            throw new RuntimeException(String.format(
-                    "Di luar jangkauan asrama! Jarak Anda %.1f meter dari %s (Maksimum radius diizinkan: %.0f meter).",
-                    distance, namaGedung, maxRadius
-            ));
+        if (enforceGeofence && distance > MAX_RADIUS) {
+            long roundedDistance = Math.round(distance);
+            throw new RuntimeException(String.format("Anda berada di luar radius presensi. Jarak Anda dari gedung asrama adalah %d meter.", roundedDistance));
         }
 
         // 7. Dynamic Geotagging & Watermarking on Selfie Photo
@@ -168,15 +216,15 @@ public class PresensiService {
             );
         }
 
-        // 8. Build & Save Presensi Record
+        // 8. Build & Save Presensi Record (Status: Hadir)
         Presensi presensi = new Presensi();
         presensi.setUser(user);
         presensi.setTanggal(today);
         presensi.setWaktuAbsen(now);
         presensi.setJenisPresensi(jenisPresensi);
-        presensi.setStatus(initialStatus);
-        presensi.setLatitude(request.getLatitude() != null ? request.getLatitude() : BigDecimal.valueOf(userLat));
-        presensi.setLongitude(request.getLongitude() != null ? request.getLongitude() : BigDecimal.valueOf(userLon));
+        presensi.setStatus(Presensi.StatusPresensi.Hadir);
+        presensi.setLatitude(BigDecimal.valueOf(userLat));
+        presensi.setLongitude(BigDecimal.valueOf(userLon));
         presensi.setAccuracyMeters(request.getAccuracyMeters() != null ? request.getAccuracyMeters() : 5.0);
         presensi.setDistanceMeters(distance);
         presensi.setIsMockLocation(request.getIsMockLocation());
@@ -254,8 +302,8 @@ public class PresensiService {
     }
 
     public Map<String, Object> getStatusPresensiHariIni(Integer userId) {
-        LocalDate today = LocalDate.now();
-        LocalTime now = LocalTime.now();
+        LocalDate today = LocalDate.now(ZONE_WIB);
+        LocalTime now = LocalTime.now(ZONE_WIB);
 
         Optional<Presensi> subuh = presensiRepository.findByUserIdAndTanggalAndJenisPresensi(
                 userId, today, Presensi.JenisPresensi.SUBUH
@@ -268,27 +316,100 @@ public class PresensiService {
         result.put("today", today.toString());
         result.put("currentTime", now.toString().substring(0, 5));
 
+        boolean isSubuhActive = !now.isBefore(SUBUH_START) && !now.isAfter(SUBUH_END);
+        boolean isMalamActive = !now.isBefore(MALAM_START) && !now.isAfter(MALAM_END);
+
         Map<String, Object> subuhInfo = new HashMap<>();
         subuhInfo.put("sudahPresensi", subuh.isPresent());
         subuhInfo.put("record", subuh.orElse(null));
-        subuhInfo.put("isActiveWindow", !now.isBefore(SUBUH_START) && !now.isAfter(SUBUH_GRACE));
-        subuhInfo.put("isGracePeriod", now.isAfter(SUBUH_END) && !now.isAfter(SUBUH_GRACE));
+        subuhInfo.put("isActiveWindow", isSubuhActive);
+        subuhInfo.put("isGracePeriod", false);
         subuhInfo.put("startTime", "04:00");
         subuhInfo.put("endTime", "06:00");
-        subuhInfo.put("graceTime", "06:15");
         result.put("subuh", subuhInfo);
 
         Map<String, Object> malamInfo = new HashMap<>();
         malamInfo.put("sudahPresensi", malam.isPresent());
         malamInfo.put("record", malam.orElse(null));
-        malamInfo.put("isActiveWindow", !now.isBefore(MALAM_START) && !now.isAfter(MALAM_GRACE));
-        malamInfo.put("isGracePeriod", now.isAfter(MALAM_END) && !now.isAfter(MALAM_GRACE));
+        malamInfo.put("isActiveWindow", isMalamActive);
+        malamInfo.put("isGracePeriod", false);
         malamInfo.put("startTime", "18:00");
         malamInfo.put("endTime", "20:30");
-        malamInfo.put("graceTime", "20:45");
         result.put("malam", malamInfo);
 
+        // Building / Gedung details
+        User user = userRepository.findById(userId).orElse(null);
+        if (user != null && user.getKamar() != null && user.getKamar().getGedung() != null) {
+            Gedung g = user.getKamar().getGedung();
+            Map<String, Object> gedungInfo = new HashMap<>();
+            gedungInfo.put("id", g.getId());
+            gedungInfo.put("nama", g.getNama());
+            gedungInfo.put("latitude", g.getLatitude());
+            gedungInfo.put("longitude", g.getLongitude());
+            gedungInfo.put("radiusMeter", 50.0);
+            result.put("gedung", gedungInfo);
+        } else {
+            result.put("gedung", null);
+        }
+
         return result;
+    }
+
+    public Map<String, Object> validateLocationForUser(String authenticatedEmail, Integer userId, Double latitude, Double longitude) {
+        User user = null;
+        if (authenticatedEmail != null && !authenticatedEmail.trim().isEmpty()) {
+            user = userRepository.findByEmail(authenticatedEmail.trim()).orElse(null);
+        }
+        if (user == null && userId != null) {
+            user = userRepository.findById(userId).orElse(null);
+        }
+        if (user == null) {
+            throw new RuntimeException("Penghuni tidak ditemukan di database!");
+        }
+
+        Map<String, Object> resp = new HashMap<>();
+        if (user.getKamar() == null || user.getKamar().getGedung() == null ||
+            user.getKamar().getGedung().getLatitude() == null || user.getKamar().getGedung().getLongitude() == null) {
+            resp.put("valid", false);
+            resp.put("distance", null);
+            resp.put("namaGedung", null);
+            resp.put("message", "Koordinat gedung asrama belum tersedia. Silakan hubungi administrator.");
+            return resp;
+        }
+
+        Gedung gedung = user.getKamar().getGedung();
+        resp.put("namaGedung", gedung.getNama());
+        resp.put("centerLat", gedung.getLatitude().doubleValue());
+        resp.put("centerLon", gedung.getLongitude().doubleValue());
+
+        if (latitude == null || longitude == null || (latitude == 0.0 && longitude == 0.0)) {
+            resp.put("valid", false);
+            resp.put("distance", null);
+            resp.put("message", "Aktifkan GPS atau izinkan akses lokasi pada browser untuk melakukan presensi.");
+            return resp;
+        }
+
+        double userLat = latitude;
+        double userLon = longitude;
+        if (userLat < -90.0 || userLat > 90.0 || userLon < -180.0 || userLon > 180.0) {
+            resp.put("valid", false);
+            resp.put("distance", null);
+            resp.put("message", "Aktifkan GPS atau izinkan akses lokasi pada browser untuk melakukan presensi.");
+            return resp;
+        }
+
+        double distance = calculateHaversineDistanceMeters(gedung.getLatitude().doubleValue(), gedung.getLongitude().doubleValue(), userLat, userLon);
+        long roundedDistance = Math.round(distance);
+        resp.put("distance", roundedDistance);
+
+        if (distance > 50.0) {
+            resp.put("valid", false);
+            resp.put("message", String.format("Anda berada di luar radius presensi. Jarak Anda dari gedung asrama adalah %d meter.", roundedDistance));
+        } else {
+            resp.put("valid", true);
+            resp.put("message", "Lokasi Anda valid. Silakan lanjutkan presensi.");
+        }
+        return resp;
     }
 
     public List<AuditLog> getAuditLogsForPresensi(Integer presensiId) {

@@ -25,25 +25,41 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
   const [cameraStream, setCameraStream] = useState(null);
   const videoRef = useRef(null);
 
-  // Anti-Cheat Emulation Parameters
-  const [latitude, setLatitude] = useState(-0.914231);
-  const [longitude, setLongitude] = useState(100.466012);
+  // Anti-Cheat & Geofencing Parameters
+  const [latitude, setLatitude] = useState(null);
+  const [longitude, setLongitude] = useState(null);
   const [accuracyMeters, setAccuracyMeters] = useState(3.8);
   const [isMockLocation, setIsMockLocation] = useState(false);
   const [isEmulator, setIsEmulator] = useState(false);
   const [wifiBssid, setWifiBssid] = useState('70:3a:0e:aa:bb:cc');
-  const [bypassTimeGate, setBypassTimeGate] = useState(true); // default true for convenient grading demo
   const [watermarkedPhotoPreview, setWatermarkedPhotoPreview] = useState(null);
+  const [gpsStatus, setGpsStatus] = useState({ state: 'idle', message: '' });
 
   // Izin Form state
+  const getTodayWIB = () => {
+    try {
+      return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
+    } catch (e) {
+      return new Date().toISOString().split('T')[0];
+    }
+  };
+  const todayWIB = getTodayWIB();
+
   const [showIzinModal, setShowIzinModal] = useState(false);
-  const [tglMulai, setTglMulai] = useState(new Date().toISOString().split('T')[0]);
-  const [tglSelesai, setTglSelesai] = useState(new Date().toISOString().split('T')[0]);
+  const [tglMulai, setTglMulai] = useState(todayWIB);
+  const [tglSelesai, setTglSelesai] = useState(todayWIB);
   const [kategori, setKategori] = useState('Sakit');
   const [alasan, setAlasan] = useState('');
   const [fileBuktiBase64, setFileBuktiBase64] = useState(null);
   const [previewBukti, setPreviewBukti] = useState(null);
   const [selectedBukti, setSelectedBukti] = useState(null);
+
+  const handleTglMulaiChange = (newVal) => {
+    setTglMulai(newVal);
+    if (tglSelesai && tglSelesai < newVal) {
+      setTglSelesai(newVal);
+    }
+  };
 
   // Live Server Clock
   const [serverTime, setServerTime] = useState(new Date());
@@ -52,6 +68,114 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
     const timer = setInterval(() => setServerTime(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  const buildingGedung = statusHariIni?.gedung;
+  const buildingLat = buildingGedung?.latitude != null ? parseFloat(buildingGedung.latitude) : null;
+  const buildingLon = buildingGedung?.longitude != null ? parseFloat(buildingGedung.longitude) : null;
+  const buildingName = buildingGedung?.nama || user?.namaGedung || 'Gedung Asrama';
+
+  // Rumus Haversine untuk kalkulasi jarak GPS di frontend (Meter)
+  const calculateDistanceMeters = (lat1, lon1, lat2, lon2) => {
+    if (lat1 == null || lon1 == null || lat2 == null || lon2 == null) return null;
+    const R = 6371000;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+              Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return R * c;
+  };
+
+  const currentDistance = (buildingLat != null && buildingLon != null && latitude != null && longitude != null)
+    ? calculateDistanceMeters(buildingLat, buildingLon, parseFloat(latitude), parseFloat(longitude))
+    : null;
+
+  // Validasi Geofencing Status
+  const getLocationValidation = () => {
+    if (buildingLat == null || buildingLon == null) {
+      return {
+        valid: false,
+        type: 'danger',
+        message: 'Koordinat gedung asrama belum tersedia. Silakan hubungi administrator.'
+      };
+    }
+    if (latitude == null || longitude == null || (parseFloat(latitude) === 0 && parseFloat(longitude) === 0)) {
+      return {
+        valid: false,
+        type: 'warning',
+        message: 'Aktifkan GPS atau izinkan akses lokasi pada browser untuk melakukan presensi.'
+      };
+    }
+    if (currentDistance != null && currentDistance > 50) {
+      const rounded = Math.round(currentDistance);
+      return {
+        valid: false,
+        type: 'danger',
+        message: `Anda berada di luar radius presensi. Jarak Anda dari gedung asrama adalah ${rounded} meter.`
+      };
+    }
+    return {
+      valid: true,
+      type: 'success',
+      message: 'Lokasi Anda valid. Silakan lanjutkan presensi.'
+    };
+  };
+
+  const locValidation = getLocationValidation();
+
+  // Deteksi GPS Asli dari Browser/Perangkat
+  const requestRealGps = () => {
+    if (!navigator.geolocation) {
+      setGpsStatus({ state: 'error', message: 'Browser Anda tidak mendukung fitur Geolocation.' });
+      return;
+    }
+    setGpsStatus({ state: 'loading', message: 'Mendeteksi sinyal GPS perangkat...' });
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLatitude(pos.coords.latitude);
+        setLongitude(pos.coords.longitude);
+        setAccuracyMeters(pos.coords.accuracy || 3.0);
+        setGpsStatus({ state: 'success', message: 'Lokasi GPS fisik berhasil diperoleh.' });
+      },
+      (err) => {
+        console.warn('Geolocation error:', err);
+        setGpsStatus({
+          state: 'error',
+          message: 'Aktifkan GPS atau izinkan akses lokasi pada browser untuk melakukan presensi.'
+        });
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
+  };
+
+  // Validasi Server Time Window Asia/Jakarta (WIB)
+  const getJakartaDate = () => {
+    try {
+      const dateStr = serverTime.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' });
+      return new Date(dateStr);
+    } catch (e) {
+      return new Date();
+    }
+  };
+  const jakartaDate = getJakartaDate();
+  const jHour = jakartaDate.getHours();
+  const jMin = jakartaDate.getMinutes();
+  const currentMinutes = jHour * 60 + jMin;
+
+  // Presensi Subuh: 04.00 - 06.00 WIB
+  const subuhStartMin = 4 * 60; // 04:00
+  const subuhEndMin = 6 * 60;   // 06:00
+  const isSubuhActive = currentMinutes >= subuhStartMin && currentMinutes <= subuhEndMin;
+  const isSubuhBefore = currentMinutes < subuhStartMin;
+  const isSubuhAfter = currentMinutes > subuhEndMin;
+
+  // Presensi Malam: 18.00 - 20.30 WIB
+  const malamStartMin = 18 * 60; // 18:00
+  const malamEndMin = 20 * 60 + 30; // 20:30
+  const isMalamActive = currentMinutes >= malamStartMin && currentMinutes <= malamEndMin;
+  const isMalamBefore = currentMinutes < malamStartMin;
+  const isMalamAfter = currentMinutes > malamEndMin;
 
   const fetchData = async () => {
     if (!user?.id) return;
@@ -64,7 +188,13 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
       if (izinRes.success) setIzinList(izinRes.data);
 
       const statusRes = await presensiService.getStatusHariIni(user.id);
-      if (statusRes.success) setStatusHariIni(statusRes.data);
+      if (statusRes.success) {
+        setStatusHariIni(statusRes.data);
+        if (statusRes.data?.gedung?.latitude != null && latitude == null) {
+          setLatitude(parseFloat(statusRes.data.gedung.latitude));
+          setLongitude(parseFloat(statusRes.data.gedung.longitude));
+        }
+      }
     } catch (err) {
       console.error(err);
     } finally {
@@ -82,6 +212,14 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
     setCapturedPhoto(null);
     setShowCameraModal(true);
     setMessage({ type: '', text: '' });
+
+    if (latitude == null || longitude == null) {
+      if (buildingLat != null && buildingLon != null) {
+        setLatitude(buildingLat);
+        setLongitude(buildingLon);
+      }
+    }
+    requestRealGps();
 
     if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
       navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640, height: 480 } })
@@ -143,6 +281,20 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
       return;
     }
 
+    const isTimeActive = activeJenis === 'SUBUH' ? isSubuhActive : isMalamActive;
+    if (!isTimeActive) {
+      const timeMsg = activeJenis === 'SUBUH'
+        ? 'Presensi Subuh hanya dapat dilakukan pada pukul 04.00–06.00 WIB.'
+        : 'Presensi Malam hanya dapat dilakukan pada pukul 18.00–20.30 WIB.';
+      alert(timeMsg);
+      return;
+    }
+
+    if (!locValidation.valid) {
+      alert(locValidation.message);
+      return;
+    }
+
     setLoading(true);
     setMessage({ type: '', text: '' });
 
@@ -151,7 +303,7 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
       jenisPresensi: activeJenis,
       latitude: parseFloat(latitude),
       longitude: parseFloat(longitude),
-      accuracyMeters: parseFloat(accuracyMeters),
+      accuracyMeters: parseFloat(accuracyMeters || 3.0),
       isMockLocation,
       isEmulator,
       wifiBssid,
@@ -162,9 +314,9 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
     };
 
     try {
-      const res = await presensiService.submitPresensi(payload, bypassTimeGate);
+      const res = await presensiService.submitPresensi(payload);
       if (res.success) {
-        setMessage({ type: 'success', text: `Presensi ${activeJenis} berhasil dicatat!` });
+        setMessage({ type: 'success', text: `Presensi ${activeJenis} berhasil dicatat! Status: ${res.data?.status || 'Hadir'}` });
         closeCamera();
         fetchData();
       }
@@ -218,6 +370,16 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
 
   const handleIzinSubmit = async (e) => {
     e.preventDefault();
+
+    if (tglMulai < todayWIB) {
+      alert(`Tanggal mulai izin tidak boleh sebelum hari ini (${todayWIB})!`);
+      return;
+    }
+    if (tglSelesai < tglMulai) {
+      alert('Tanggal selesai tidak boleh sebelum tanggal mulai!');
+      return;
+    }
+
     setLoading(true);
     setMessage({ type: '', text: '' });
 
@@ -236,6 +398,8 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
       if (res.success) {
         setMessage({ type: 'success', text: 'Pengajuan izin berhasil dikirim ke Fasilitator!' });
         setShowIzinModal(false);
+        setTglMulai(todayWIB);
+        setTglSelesai(todayWIB);
         setAlasan('');
         setFileBuktiBase64(null);
         setPreviewBukti(null);
@@ -381,7 +545,7 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
 
           {/* Sesi Hari Ini & Quick Jump */}
           <div className="grid-2" style={{ marginBottom: '1.5rem' }}>
-            <div className="card" style={{ borderRadius: '16px', border: isSubuhAttended ? '2px solid #10b981' : '1px solid #e2e8f0' }}>
+            <div className="card" style={{ borderRadius: '16px', border: isSubuhAttended ? '2px solid #10b981' : isSubuhActive ? '2px solid #3b82f6' : '1px solid #e2e8f0' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                   <Sun size={20} color="#d97706" />
@@ -389,23 +553,36 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                 </div>
                 {isSubuhAttended ? (
                   <span className="badge-role" style={{ background: '#ecfdf5', color: '#047857', fontWeight: 700 }}>✓ SUDAH ABSEN</span>
-                ) : (
+                ) : isSubuhActive ? (
                   <span className="badge-role" style={{ background: '#eff6ff', color: '#1d4ed8', fontWeight: 700 }}>SIAP ABSEN</span>
+                ) : (
+                  <span className="badge-role" style={{ background: '#f1f5f9', color: '#64748b', fontWeight: 700 }}>{isSubuhBefore ? 'BELUM DIBUKA' : 'DITUTUP'}</span>
                 )}
               </div>
               <p style={{ fontSize: '0.8rem', color: '#64748b', margin: '0 0 1rem 0' }}>
-                Jadwal: 04.00 – 06.00 WIB • Wajib Foto Selfie Geotagged di Asrama.
+                Jadwal: 04.00 – 06.00 WIB • Radius &lt; 50m dari {buildingName}.
               </p>
               <button
                 onClick={() => navigate('/presensi')}
-                className="btn btn-secondary"
-                style={{ width: '100%', padding: '0.6rem', fontSize: '0.85rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem' }}
+                disabled={isSubuhAttended || !isSubuhActive}
+                className={`btn ${isSubuhAttended || !isSubuhActive ? 'btn-secondary' : 'btn-primary'}`}
+                style={{ width: '100%', padding: '0.6rem', fontSize: '0.85rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', cursor: (isSubuhAttended || !isSubuhActive) ? 'not-allowed' : 'pointer' }}
               >
-                <span>Buka Presensi Subuh</span> <ArrowRight size={14} />
+                {isSubuhAttended ? (
+                  <span>✓ Subuh Selesai</span>
+                ) : isSubuhBefore ? (
+                  <span>🔒 Belum Dibuka (04.00–06.00 WIB)</span>
+                ) : isSubuhAfter ? (
+                  <span>🔒 Ditutup (04.00–06.00 WIB)</span>
+                ) : (
+                  <>
+                    <span>Buka Presensi Subuh</span> <ArrowRight size={14} />
+                  </>
+                )}
               </button>
             </div>
 
-            <div className="card" style={{ borderRadius: '16px', border: isMalamAttended ? '2px solid #10b981' : '1px solid #e2e8f0' }}>
+            <div className="card" style={{ borderRadius: '16px', border: isMalamAttended ? '2px solid #10b981' : isMalamActive ? '2px solid #3b82f6' : '1px solid #e2e8f0' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                   <Moon size={20} color="#4338ca" />
@@ -413,19 +590,32 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                 </div>
                 {isMalamAttended ? (
                   <span className="badge-role" style={{ background: '#ecfdf5', color: '#047857', fontWeight: 700 }}>✓ SUDAH ABSEN</span>
-                ) : (
+                ) : isMalamActive ? (
                   <span className="badge-role" style={{ background: '#eff6ff', color: '#1d4ed8', fontWeight: 700 }}>SIAP ABSEN</span>
+                ) : (
+                  <span className="badge-role" style={{ background: '#f1f5f9', color: '#64748b', fontWeight: 700 }}>{isMalamBefore ? 'BELUM DIBUKA' : 'DITUTUP'}</span>
                 )}
               </div>
               <p style={{ fontSize: '0.8rem', color: '#64748b', margin: '0 0 1rem 0' }}>
-                Jadwal: 18.00 – 20.30 WIB • Single-Device Biometric Lock.
+                Jadwal: 18.00 – 20.30 WIB • Radius &lt; 50m dari {buildingName}.
               </p>
               <button
                 onClick={() => navigate('/presensi')}
-                className="btn btn-secondary"
-                style={{ width: '100%', padding: '0.6rem', fontSize: '0.85rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem' }}
+                disabled={isMalamAttended || !isMalamActive}
+                className={`btn ${isMalamAttended || !isMalamActive ? 'btn-secondary' : 'btn-primary'}`}
+                style={{ width: '100%', padding: '0.6rem', fontSize: '0.85rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', cursor: (isMalamAttended || !isMalamActive) ? 'not-allowed' : 'pointer' }}
               >
-                <span>Buka Presensi Malam</span> <ArrowRight size={14} />
+                {isMalamAttended ? (
+                  <span>✓ Malam Selesai</span>
+                ) : isMalamBefore ? (
+                  <span>🔒 Belum Dibuka (18.00–20.30 WIB)</span>
+                ) : isMalamAfter ? (
+                  <span>🔒 Ditutup (18.00–20.30 WIB)</span>
+                ) : (
+                  <>
+                    <span>Buka Presensi Malam</span> <ArrowRight size={14} />
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -542,7 +732,7 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
             {/* Sesi Subuh */}
             <div className="card" style={{
               borderRadius: '16px',
-              border: isSubuhAttended ? '2px solid #10b981' : '1px solid #e2e8f0',
+              border: isSubuhAttended ? '2px solid #10b981' : isSubuhActive ? '2px solid #3b82f6' : '1px solid #e2e8f0',
               position: 'relative',
               overflow: 'hidden'
             }}>
@@ -553,29 +743,33 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                   </div>
                   <div>
                     <h3 style={{ fontSize: '1.1rem', fontWeight: 700, margin: 0 }}>Presensi Subuh</h3>
-                    <span style={{ fontSize: '0.8rem', color: '#64748b' }}>04.00 – 06.00 WIB (Grace: s/d 06.15)</span>
+                    <span style={{ fontSize: '0.8rem', color: '#64748b' }}>04.00 – 06.00 WIB (Waktu Server Asia/Jakarta)</span>
                   </div>
                 </div>
                 {isSubuhAttended ? (
                   <span className="badge-role" style={{ background: '#ecfdf5', color: '#047857', fontWeight: 700 }}>
                     ✓ SUDAH ABSEN
                   </span>
-                ) : (
+                ) : isSubuhActive ? (
                   <span className="badge-role" style={{ background: '#eff6ff', color: '#1d4ed8', fontWeight: 700 }}>
                     SIAP ABSEN
+                  </span>
+                ) : (
+                  <span className="badge-role" style={{ background: '#f1f5f9', color: '#64748b', fontWeight: 700 }}>
+                    {isSubuhBefore ? 'BELUM DIBUKA' : 'DITUTUP'}
                   </span>
                 )}
               </div>
 
               <div style={{ background: '#f8fafc', padding: '0.75rem', borderRadius: '10px', fontSize: '0.8rem', color: '#475569', marginBottom: '1.25rem' }}>
-                <div>📍 Lokasi: Radius &lt; 50m dari {user?.namaGedung || 'Gedung Asrama'}</div>
+                <div>📍 Lokasi: Radius &lt; 50m dari {buildingName}</div>
                 <div>📸 AI Liveness CameraX: Wajib Foto Selfie Langsung</div>
               </div>
 
               <button
                 onClick={() => openCamera('SUBUH')}
-                disabled={isSubuhAttended}
-                className={`btn ${isSubuhAttended ? 'btn-secondary' : 'btn-primary'}`}
+                disabled={isSubuhAttended || !isSubuhActive}
+                className={`btn ${isSubuhAttended || !isSubuhActive ? 'btn-secondary' : 'btn-primary'}`}
                 style={{
                   width: '100%',
                   padding: '0.75rem',
@@ -585,12 +779,20 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                   alignItems: 'center',
                   justifyContent: 'center',
                   gap: '0.5rem',
-                  cursor: isSubuhAttended ? 'not-allowed' : 'pointer'
+                  cursor: (isSubuhAttended || !isSubuhActive) ? 'not-allowed' : 'pointer'
                 }}
               >
                 {isSubuhAttended ? (
                   <>
                     <Lock size={16} /> Tombol Terkunci (Subuh Selesai)
+                  </>
+                ) : isSubuhBefore ? (
+                  <>
+                    <Lock size={16} /> Presensi Subuh Belum Dibuka (04.00–06.00 WIB)
+                  </>
+                ) : isSubuhAfter ? (
+                  <>
+                    <Lock size={16} /> Presensi Subuh Ditutup (04.00–06.00 WIB)
                   </>
                 ) : (
                   <>
@@ -603,7 +805,7 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
             {/* Sesi Malam */}
             <div className="card" style={{
               borderRadius: '16px',
-              border: isMalamAttended ? '2px solid #10b981' : '1px solid #e2e8f0',
+              border: isMalamAttended ? '2px solid #10b981' : isMalamActive ? '2px solid #3b82f6' : '1px solid #e2e8f0',
               position: 'relative',
               overflow: 'hidden'
             }}>
@@ -614,29 +816,33 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                   </div>
                   <div>
                     <h3 style={{ fontSize: '1.1rem', fontWeight: 700, margin: 0 }}>Presensi Malam</h3>
-                    <span style={{ fontSize: '0.8rem', color: '#64748b' }}>18.00 – 20.30 WIB (Grace: s/d 20.45)</span>
+                    <span style={{ fontSize: '0.8rem', color: '#64748b' }}>18.00 – 20.30 WIB (Waktu Server Asia/Jakarta)</span>
                   </div>
                 </div>
                 {isMalamAttended ? (
                   <span className="badge-role" style={{ background: '#ecfdf5', color: '#047857', fontWeight: 700 }}>
                     ✓ SUDAH ABSEN
                   </span>
-                ) : (
+                ) : isMalamActive ? (
                   <span className="badge-role" style={{ background: '#eff6ff', color: '#1d4ed8', fontWeight: 700 }}>
                     SIAP ABSEN
+                  </span>
+                ) : (
+                  <span className="badge-role" style={{ background: '#f1f5f9', color: '#64748b', fontWeight: 700 }}>
+                    {isMalamBefore ? 'BELUM DIBUKA' : 'DITUTUP'}
                   </span>
                 )}
               </div>
 
               <div style={{ background: '#f8fafc', padding: '0.75rem', borderRadius: '10px', fontSize: '0.8rem', color: '#475569', marginBottom: '1.25rem' }}>
-                <div>📍 Lokasi: Radius &lt; 50m dari {user?.namaGedung || 'Gedung Asrama'}</div>
+                <div>📍 Lokasi: Radius &lt; 50m dari {buildingName}</div>
                 <div>🔒 Single-Device Lock: Terikat ke Device ID Akun</div>
               </div>
 
               <button
                 onClick={() => openCamera('MALAM')}
-                disabled={isMalamAttended}
-                className={`btn ${isMalamAttended ? 'btn-secondary' : 'btn-primary'}`}
+                disabled={isMalamAttended || !isMalamActive}
+                className={`btn ${isMalamAttended || !isMalamActive ? 'btn-secondary' : 'btn-primary'}`}
                 style={{
                   width: '100%',
                   padding: '0.75rem',
@@ -646,12 +852,20 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                   alignItems: 'center',
                   justifyContent: 'center',
                   gap: '0.5rem',
-                  cursor: isMalamAttended ? 'not-allowed' : 'pointer'
+                  cursor: (isMalamAttended || !isMalamActive) ? 'not-allowed' : 'pointer'
                 }}
               >
                 {isMalamAttended ? (
                   <>
                     <Lock size={16} /> Tombol Terkunci (Malam Selesai)
+                  </>
+                ) : isMalamBefore ? (
+                  <>
+                    <Lock size={16} /> Presensi Malam Belum Dibuka (18.00–20.30 WIB)
+                  </>
+                ) : isMalamAfter ? (
+                  <>
+                    <Lock size={16} /> Presensi Malam Ditutup (18.00–20.30 WIB)
                   </>
                 ) : (
                   <>
@@ -799,8 +1013,9 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                   </label>
                   <input
                     type="date"
+                    min={todayWIB}
                     value={tglMulai}
-                    onChange={(e) => setTglMulai(e.target.value)}
+                    onChange={(e) => handleTglMulaiChange(e.target.value)}
                     required
                     style={{ width: '100%', padding: '0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1' }}
                   />
@@ -811,6 +1026,7 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                   </label>
                   <input
                     type="date"
+                    min={tglMulai || todayWIB}
                     value={tglSelesai}
                     onChange={(e) => setTglSelesai(e.target.value)}
                     required
@@ -1066,26 +1282,124 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                 )}
               </div>
 
+              {/* Geofence & Location Validation Status Card */}
+              <div style={{
+                marginTop: '1rem',
+                padding: '0.85rem 1rem',
+                borderRadius: '10px',
+                background: locValidation.valid ? '#ecfdf5' : locValidation.type === 'warning' ? '#fefce8' : '#fef2f2',
+                border: `1px solid ${locValidation.valid ? '#a7f3d0' : locValidation.type === 'warning' ? '#fde047' : '#fecaca'}`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '0.5rem',
+                fontSize: '0.8rem'
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <MapPin size={18} color={locValidation.valid ? '#059669' : locValidation.type === 'warning' ? '#d97706' : '#dc2626'} />
+                  <div>
+                    <div style={{ fontWeight: 700, color: locValidation.valid ? '#065f46' : locValidation.type === 'warning' ? '#854d0e' : '#991b1b' }}>
+                      {locValidation.message}
+                    </div>
+                    <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
+                      Gedung Terdaftar: <strong>{buildingName}</strong> • Radius Maksimal: 50 meter
+                    </div>
+                  </div>
+                </div>
+
+                {currentDistance != null && (
+                  <div style={{
+                    background: '#fff',
+                    padding: '4px 10px',
+                    borderRadius: '8px',
+                    fontWeight: 700,
+                    border: '1px solid #cbd5e1',
+                    fontSize: '0.75rem',
+                    color: currentDistance <= 50 ? '#059669' : '#dc2626'
+                  }}>
+                    Jarak: {Math.round(currentDistance)} m
+                  </div>
+                )}
+              </div>
+
               {/* Demo Anti-Cheat Controls Accordion */}
               <div style={{
-                marginTop: '1.25rem',
+                marginTop: '1rem',
                 padding: '0.85rem',
                 background: '#f8fafc',
                 borderRadius: '10px',
                 border: '1px solid #e2e8f0',
                 fontSize: '0.75rem'
               }}>
-                <div style={{ fontWeight: 700, color: '#334155', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  <ShieldAlert size={14} color="#2563eb" /> Parameter Pengujian Anti-Kecurangan (Demo Controls):
+                <div style={{ fontWeight: 700, color: '#334155', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <ShieldAlert size={14} color="#2563eb" /> Pengujian Geofencing & Anti-Kecurangan (Testing Controls):
+                  </span>
+                  <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={requestRealGps}
+                      className="btn btn-secondary"
+                      style={{ padding: '2px 8px', fontSize: '0.7rem' }}
+                    >
+                      📍 GPS Asli
+                    </button>
+                    {buildingLat != null && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLatitude(buildingLat);
+                          setLongitude(buildingLon);
+                        }}
+                        className="btn btn-secondary"
+                        style={{ padding: '2px 8px', fontSize: '0.7rem', color: '#059669', borderColor: '#a7f3d0' }}
+                      >
+                        🏢 Gedung Saya (0m)
+                      </button>
+                    )}
+                    {buildingLat != null && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          // Geser ~51 meter (+0.00046 derajat lat)
+                          setLatitude(parseFloat((buildingLat + 0.00046).toFixed(6)));
+                          setLongitude(buildingLon);
+                        }}
+                        className="btn btn-secondary"
+                        style={{ padding: '2px 8px', fontSize: '0.7rem', color: '#dc2626', borderColor: '#fecaca' }}
+                      >
+                        🚶 Luar Radius (51m)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        // Jika saat ini dekat Gedung A, alihkan ke Gedung B, begitu sebaliknya
+                        if (buildingLat && Math.abs(buildingLat - (-0.914231)) < 0.0001) {
+                          setLatitude(-0.914800);
+                          setLongitude(100.466500);
+                        } else {
+                          setLatitude(-0.914231);
+                          setLongitude(100.466012);
+                        }
+                      }}
+                      className="btn btn-secondary"
+                      style={{ padding: '2px 8px', fontSize: '0.7rem' }}
+                    >
+                      🏙️ Gedung Lain
+                    </button>
+                  </div>
                 </div>
+
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.75rem' }}>
                   <div>
-                    <label>Latitude:</label>
-                    <input type="number" step="0.000001" value={latitude} onChange={(e) => setLatitude(e.target.value)} style={{ width: '100%', padding: '4px', fontSize: '0.75rem' }} />
+                    <label style={{ display: 'block', marginBottom: '2px' }}>Latitude GPS:</label>
+                    <input type="number" step="0.000001" value={latitude ?? ''} onChange={(e) => setLatitude(e.target.value ? parseFloat(e.target.value) : null)} style={{ width: '100%', padding: '4px', fontSize: '0.75rem' }} />
                   </div>
                   <div>
-                    <label>Longitude:</label>
-                    <input type="number" step="0.000001" value={longitude} onChange={(e) => setLongitude(e.target.value)} style={{ width: '100%', padding: '4px', fontSize: '0.75rem' }} />
+                    <label style={{ display: 'block', marginBottom: '2px' }}>Longitude GPS:</label>
+                    <input type="number" step="0.000001" value={longitude ?? ''} onChange={(e) => setLongitude(e.target.value ? parseFloat(e.target.value) : null)} style={{ width: '100%', padding: '4px', fontSize: '0.75rem' }} />
                   </div>
                   <div>
                     <label style={{ display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}>
@@ -1099,33 +1413,38 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                       <span>Simulasikan Emulator Android</span>
                     </label>
                   </div>
-                  <div style={{ gridColumn: 'span 2' }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer', color: '#047857', fontWeight: 600 }}>
-                      <input type="checkbox" checked={bypassTimeGate} onChange={(e) => setBypassTimeGate(e.target.checked)} />
-                      <span>Bypass Time Gate Window (Untuk Kemudahan Pengujian Dosen/Evaluator Kapan Saja)</span>
-                    </label>
-                  </div>
                 </div>
               </div>
 
               {/* Action Buttons */}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.25rem' }}>
-                <button onClick={closeCamera} className="btn btn-secondary" style={{ padding: '0.65rem 1.25rem', borderRadius: '8px' }}>
-                  Batal
-                </button>
-                <button
-                  onClick={handleSubmitPresensi}
-                  disabled={!capturedPhoto || loading}
-                  className="btn btn-primary"
-                  style={{
-                    padding: '0.65rem 1.5rem',
-                    borderRadius: '8px',
-                    fontWeight: 700,
-                    background: capturedPhoto ? '#2563eb' : '#94a3b8'
-                  }}
-                >
-                  {loading ? 'Memvalidasi Geofence & Watermark...' : 'Kirim Presensi'}
-                </button>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '1.25rem', flexWrap: 'wrap', gap: '0.75rem' }}>
+                <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
+                  {!(activeJenis === 'SUBUH' ? isSubuhActive : isMalamActive) && (
+                    <span style={{ color: '#dc2626', fontWeight: 600 }}>
+                      ⚠️ Di luar jadwal presensi ({activeJenis === 'SUBUH' ? '04.00–06.00 WIB' : '18.00–20.30 WIB'}). Tombol terkunci.
+                    </span>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', gap: '0.75rem' }}>
+                  <button onClick={closeCamera} className="btn btn-secondary" style={{ padding: '0.65rem 1.25rem', borderRadius: '8px' }}>
+                    Batal
+                  </button>
+                  <button
+                    onClick={handleSubmitPresensi}
+                    disabled={!capturedPhoto || loading || !locValidation.valid || !(activeJenis === 'SUBUH' ? isSubuhActive : isMalamActive)}
+                    className="btn btn-primary"
+                    style={{
+                      padding: '0.65rem 1.5rem',
+                      borderRadius: '8px',
+                      fontWeight: 700,
+                      background: (!capturedPhoto || loading || !locValidation.valid || !(activeJenis === 'SUBUH' ? isSubuhActive : isMalamActive)) ? '#94a3b8' : '#2563eb',
+                      cursor: (!capturedPhoto || loading || !locValidation.valid || !(activeJenis === 'SUBUH' ? isSubuhActive : isMalamActive)) ? 'not-allowed' : 'pointer'
+                    }}
+                  >
+                    {loading ? 'Memvalidasi Geofence & Watermark...' : 'Kirim Presensi'}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -1244,8 +1563,9 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                   </label>
                   <input
                     type="date"
+                    min={todayWIB}
                     value={tglMulai}
-                    onChange={(e) => setTglMulai(e.target.value)}
+                    onChange={(e) => handleTglMulaiChange(e.target.value)}
                     required
                     style={{ width: '100%', padding: '0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1' }}
                   />
@@ -1256,6 +1576,7 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                   </label>
                   <input
                     type="date"
+                    min={tglMulai || todayWIB}
                     value={tglSelesai}
                     onChange={(e) => setTglSelesai(e.target.value)}
                     required

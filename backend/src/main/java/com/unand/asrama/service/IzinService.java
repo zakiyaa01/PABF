@@ -17,6 +17,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
@@ -53,6 +54,16 @@ public class IzinService {
             throw new RuntimeException("Penghuni tidak ditemukan!");
         }
 
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Jakarta"));
+        if (request.getTglMulai() == null) {
+            throw new RuntimeException("Tanggal mulai izin wajib diisi!");
+        }
+        if (request.getTglSelesai() == null) {
+            throw new RuntimeException("Tanggal selesai izin wajib diisi!");
+        }
+        if (request.getTglMulai().isBefore(today)) {
+            throw new RuntimeException("Tanggal mulai izin tidak boleh sebelum hari ini (" + today + ")!");
+        }
         if (request.getTglSelesai().isBefore(request.getTglMulai())) {
             throw new RuntimeException("Tanggal selesai tidak boleh sebelum tanggal mulai!");
         }

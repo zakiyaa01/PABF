@@ -42,6 +42,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     SecurityContextHolder.getContext().setAuthentication(authentication);
                     request.setAttribute("authenticatedUserId", userId);
                     request.setAttribute("authenticatedUserRole", role);
+                    request.setAttribute("authenticatedEmail", email);
                 }
             }
         } catch (Exception ex) {

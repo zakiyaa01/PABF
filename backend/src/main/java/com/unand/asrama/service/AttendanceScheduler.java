@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 
@@ -32,16 +33,16 @@ public class AttendanceScheduler {
     @Autowired
     private IzinRepository izinRepository;
 
-    // Daily Cron: 06:16 WIB (After Subuh grace period closes)
-    @Scheduled(cron = "0 16 6 * * ?", zone = "Asia/Jakarta")
+    // Daily Cron: 06:01 WIB (After Subuh session closes at 06:00 WIB)
+    @Scheduled(cron = "0 1 6 * * ?", zone = "Asia/Jakarta")
     @Transactional
     public void autoMarkAlphaSubuh() {
         log.info("⏰ [BATCH SCHEDULER] Running Auto-Mark Alpha for Presensi SUBUH...");
         processAutoAlpha(Presensi.JenisPresensi.SUBUH);
     }
 
-    // Daily Cron: 20:46 WIB (After Malam grace period closes)
-    @Scheduled(cron = "0 46 20 * * ?", zone = "Asia/Jakarta")
+    // Daily Cron: 20:31 WIB (After Malam session closes at 20:30 WIB)
+    @Scheduled(cron = "0 31 20 * * ?", zone = "Asia/Jakarta")
     @Transactional
     public void autoMarkAlphaMalam() {
         log.info("⏰ [BATCH SCHEDULER] Running Auto-Mark Alpha for Presensi MALAM...");
@@ -49,7 +50,8 @@ public class AttendanceScheduler {
     }
 
     public void processAutoAlpha(Presensi.JenisPresensi jenis) {
-        LocalDate today = LocalDate.now();
+        ZoneId zoneWib = ZoneId.of("Asia/Jakarta");
+        LocalDate today = LocalDate.now(zoneWib);
         List<User> penghuniList = userRepository.findByRoleAndIsActiveTrue(User.Role.Penghuni);
 
         int markedCount = 0;
@@ -68,7 +70,7 @@ public class AttendanceScheduler {
             Presensi autoRecord = new Presensi();
             autoRecord.setUser(user);
             autoRecord.setTanggal(today);
-            autoRecord.setWaktuAbsen(LocalDateTime.now());
+            autoRecord.setWaktuAbsen(LocalDateTime.now(zoneWib));
             autoRecord.setJenisPresensi(jenis);
 
             if (!approvedLeaves.isEmpty()) {

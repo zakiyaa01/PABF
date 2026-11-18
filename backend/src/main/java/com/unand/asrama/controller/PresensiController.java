@@ -16,6 +16,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.security.Principal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -34,16 +35,51 @@ public class PresensiController {
     @PostMapping
     public ResponseEntity<ApiResponse<Presensi>> submitPresensi(
             @Valid @RequestBody PresensiRequest request,
-            @RequestParam(name = "bypassTimeGate", defaultValue = "false") boolean bypassTimeGate
+            Principal principal,
+            HttpServletRequest servletRequest
     ) {
         try {
-            Presensi presensi = presensiService.submitPresensi(request, bypassTimeGate);
+            String authenticatedEmail = null;
+            if (principal != null) {
+                authenticatedEmail = principal.getName();
+            } else if (servletRequest.getAttribute("authenticatedEmail") != null) {
+                authenticatedEmail = servletRequest.getAttribute("authenticatedEmail").toString();
+            }
+
+            Presensi presensi = presensiService.submitPresensi(request, authenticatedEmail);
             return ResponseEntity.ok(ApiResponse.success(
                     "Presensi " + presensi.getJenisPresensi() + " berhasil dicatat! Status: " + presensi.getStatus(),
                     presensi
             ));
         } catch (SecurityException se) {
             return ResponseEntity.status(403).body(ApiResponse.error(se.getMessage()));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @PostMapping("/validate-location")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> validateLocation(
+            @RequestBody Map<String, Object> body,
+            Principal principal,
+            HttpServletRequest servletRequest
+    ) {
+        try {
+            String email = principal != null ? principal.getName() : null;
+            if (email == null && servletRequest.getAttribute("authenticatedEmail") != null) {
+                email = servletRequest.getAttribute("authenticatedEmail").toString();
+            }
+
+            Integer userId = (Integer) servletRequest.getAttribute("authenticatedUserId");
+            if (userId == null && body.get("userId") != null) {
+                userId = Integer.parseInt(body.get("userId").toString());
+            }
+
+            Double lat = body.get("latitude") != null ? Double.parseDouble(body.get("latitude").toString()) : null;
+            Double lon = body.get("longitude") != null ? Double.parseDouble(body.get("longitude").toString()) : null;
+
+            Map<String, Object> result = presensiService.validateLocationForUser(email, userId, lat, lon);
+            return ResponseEntity.ok(ApiResponse.success(result.get("message").toString(), result));
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
         }

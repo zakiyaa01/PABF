@@ -61,8 +61,12 @@ export const authService = {
 };
 
 export const presensiService = {
-  submitPresensi: async (payload, bypassTimeGate = false) => {
-    const response = await api.post(`/presensi?bypassTimeGate=${bypassTimeGate}`, payload);
+  submitPresensi: async (payload) => {
+    const response = await api.post('/presensi', payload);
+    return response.data;
+  },
+  validateLocation: async (coords) => {
+    const response = await api.post('/presensi/validate-location', coords);
     return response.data;
   },
   getStatusHariIni: async (userId) => {
