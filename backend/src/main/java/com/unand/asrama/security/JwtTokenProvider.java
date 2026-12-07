@@ -36,6 +36,7 @@ public class JwtTokenProvider {
         claims.put("nama", user.getNama());
         claims.put("role", user.getRole().name());
         claims.put("deviceId", user.getDeviceId());
+        claims.put("pwdVer", computePasswordVersion(user.getPassword()));
 
         Date now = new Date();
         Date expiryDate = new Date(now.getTime() + jwtAccessExpirationMs);
@@ -57,10 +58,18 @@ public class JwtTokenProvider {
                 .setSubject(user.getEmail())
                 .claim("id", user.getId())
                 .claim("tokenType", "REFRESH")
+                .claim("pwdVer", computePasswordVersion(user.getPassword()))
                 .setIssuedAt(now)
                 .setExpiration(expiryDate)
                 .signWith(getSigningKey(), SignatureAlgorithm.HS256)
                 .compact();
+    }
+
+    public String computePasswordVersion(String storedPasswordHash) {
+        if (storedPasswordHash == null || storedPasswordHash.isEmpty()) {
+            return "";
+        }
+        return TokenRevocationService.sha256Hex(storedPasswordHash).substring(0, 16);
     }
 
     public Claims getClaimsFromToken(String token) {
@@ -88,6 +97,21 @@ public class JwtTokenProvider {
     public String getRoleFromToken(String token) {
         Object role = getClaimsFromToken(token).get("role");
         return role != null ? role.toString() : null;
+    }
+
+    public String getPasswordVersionFromToken(String token) {
+        Object pwdVer = getClaimsFromToken(token).get("pwdVer");
+        return pwdVer != null ? pwdVer.toString() : null;
+    }
+
+    public Long getIssuedAtEpochMs(String token) {
+        Date iat = getClaimsFromToken(token).getIssuedAt();
+        return iat != null ? iat.getTime() : null;
+    }
+
+    public Long getExpirationEpochMs(String token) {
+        Date exp = getClaimsFromToken(token).getExpiration();
+        return exp != null ? exp.getTime() : null;
     }
 
     public boolean validateToken(String token) {

@@ -2,21 +2,39 @@ package com.unand.asrama.service;
 
 import com.unand.asrama.dto.LoginRequest;
 import com.unand.asrama.dto.LoginResponse;
+import com.unand.asrama.entity.PasswordResetToken;
 import com.unand.asrama.entity.User;
+import com.unand.asrama.repository.PasswordResetTokenRepository;
 import com.unand.asrama.repository.UserRepository;
 import com.unand.asrama.security.JwtTokenProvider;
+import com.unand.asrama.security.TokenRevocationService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.security.SecureRandom;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.Base64;
+import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 @Service
 public class AuthService {
 
+    public static final ZoneId ZONE_WIB = ZoneId.of("Asia/Jakarta");
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final Pattern EMAIL_PATTERN =
+            Pattern.compile("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
+
     @Autowired
     private UserRepository userRepository;
+
+    @Autowired
+    private PasswordResetTokenRepository passwordResetTokenRepository;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -24,8 +42,17 @@ public class AuthService {
     @Autowired
     private JwtTokenProvider tokenProvider;
 
+    @Autowired
+    private TokenRevocationService tokenRevocationService;
+
+    @Autowired
+    private PasswordResetDeliveryService passwordResetDeliveryService;
+
     @Value("${app.jwt.access-expiration-ms:7200000}")
     private long jwtAccessExpirationMs;
+
+    @Value("${app.reset-password.expiry-minutes:15}")
+    private long resetTokenExpiryMinutes;
 
     public LoginResponse login(LoginRequest request) {
         String identifier = request.getIdentifier() != null ? request.getIdentifier().trim() : "";
@@ -78,7 +105,7 @@ public class AuthService {
     }
 
     public LoginResponse refreshToken(String refreshToken) {
-        if (!tokenProvider.validateToken(refreshToken)) {
+        if (!tokenProvider.validateToken(refreshToken) || tokenRevocationService.isTokenRevoked(refreshToken)) {
             throw new RuntimeException("Refresh token tidak valid atau telah kedaluwarsa!");
         }
 
@@ -90,15 +117,186 @@ public class AuthService {
             throw new RuntimeException("Akun sedang dinonaktifkan!");
         }
 
+        String tokenPwdVer = tokenProvider.getPasswordVersionFromToken(refreshToken);
+        String currentPwdVer = tokenProvider.computePasswordVersion(user.getPassword());
+        if (tokenPwdVer != null && !tokenPwdVer.isEmpty() && !tokenPwdVer.equals(currentPwdVer)) {
+            throw new RuntimeException("Kata sandi telah diubah. Silakan login kembali!");
+        }
+
         String newAccessToken = tokenProvider.generateAccessToken(user);
         String newRefreshToken = tokenProvider.generateRefreshToken(user);
 
         return new LoginResponse(user, newAccessToken, newRefreshToken, jwtAccessExpirationMs);
     }
 
+    public void logoutToken(String rawAccessToken, String rawRefreshToken) {
+        if (rawAccessToken != null && !rawAccessToken.isBlank() && tokenProvider.validateToken(rawAccessToken)) {
+            Long expMs = tokenProvider.getExpirationEpochMs(rawAccessToken);
+            tokenRevocationService.revokeToken(rawAccessToken, expMs != null ? expMs : System.currentTimeMillis() + jwtAccessExpirationMs);
+        }
+        if (rawRefreshToken != null && !rawRefreshToken.isBlank() && tokenProvider.validateToken(rawRefreshToken)) {
+            Long expMs = tokenProvider.getExpirationEpochMs(rawRefreshToken);
+            tokenRevocationService.revokeToken(rawRefreshToken, expMs != null ? expMs : System.currentTimeMillis() + 604_800_000L);
+        }
+    }
+
     public User getUserById(Integer id) {
         return userRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("User dengan ID " + id + " tidak ditemukan!"));
+    }
+
+    @Transactional
+    public User updateOwnProfile(Integer authUserId, String nama, String asal, String jenisKelamin) {
+        User user = getUserById(authUserId);
+        if (nama == null || nama.trim().isEmpty()) {
+            throw new IllegalArgumentException("Nama lengkap wajib diisi!");
+        }
+        String trimmedNama = nama.trim();
+        if (trimmedNama.length() > 100) {
+            throw new IllegalArgumentException("Nama lengkap maksimal 100 karakter!");
+        }
+        user.setNama(trimmedNama);
+
+        if (asal != null) {
+            String trimmedAsal = asal.trim();
+            if (trimmedAsal.length() > 100) {
+                throw new IllegalArgumentException("Asal daerah maksimal 100 karakter!");
+            }
+            user.setAsal(trimmedAsal.isEmpty() ? null : trimmedAsal);
+        }
+
+        if (jenisKelamin != null && !jenisKelamin.trim().isEmpty()) {
+            String jk = jenisKelamin.trim().toUpperCase();
+            if ("L".equals(jk)) {
+                user.setJenisKelamin(User.JenisKelamin.L);
+            } else if ("P".equals(jk)) {
+                user.setJenisKelamin(User.JenisKelamin.P);
+            } else {
+                throw new IllegalArgumentException("Jenis kelamin tidak valid! Gunakan 'L' atau 'P'.");
+            }
+        }
+
+        return userRepository.save(user);
+    }
+
+    @Transactional
+    public void changeOwnPassword(Integer authUserId, String oldPassword, String newPassword) {
+        if (oldPassword == null || oldPassword.isEmpty()) {
+            throw new IllegalArgumentException("Kata sandi lama wajib diisi!");
+        }
+        validateNewPassword(newPassword);
+
+        User user = getUserById(authUserId);
+        boolean matchesOld = passwordEncoder.matches(oldPassword, user.getPassword())
+                || oldPassword.equals(user.getPassword());
+        if (!matchesOld) {
+            throw new IllegalArgumentException("Kata sandi lama yang Anda masukkan salah!");
+        }
+        if (oldPassword.equals(newPassword)) {
+            throw new IllegalArgumentException("Kata sandi baru tidak boleh sama dengan kata sandi lama!");
+        }
+
+        user.setPassword(passwordEncoder.encode(newPassword));
+        userRepository.save(user);
+        tokenRevocationService.revokeAllUserTokensBefore(user.getId(), System.currentTimeMillis());
+    }
+
+    /**
+     * Meminta token reset password berdasarkan alamat email terdaftar (email-only).
+     * Anti account-enumeration: tidak membocorkan apakah email terdaftar atau akun nonaktif.
+     */
+    @Transactional
+    public void requestPasswordReset(String email) {
+        if (email == null || email.trim().isEmpty()) {
+            throw new IllegalArgumentException("Alamat email wajib diisi!");
+        }
+
+        String normalizedEmail = email.trim().toLowerCase();
+        if (!EMAIL_PATTERN.matcher(normalizedEmail).matches()) {
+            throw new IllegalArgumentException("Format alamat email tidak valid! Masukkan alamat email terdaftar Anda.");
+        }
+
+        // Pastikan layanan pengiriman siap sebelum pencarian akun (anti-enumeration meski SMTP belum terkonfigurasi)
+        passwordResetDeliveryService.assertDeliveryReady();
+
+        Optional<User> userOpt = userRepository.findByEmail(normalizedEmail);
+        if (userOpt.isEmpty() || Boolean.FALSE.equals(userOpt.get().getIsActive())) {
+            // Sengaja tidak membocorkan apakah alamat email terdaftar atau tidak
+            return;
+        }
+
+        User user = userOpt.get();
+        LocalDateTime nowWib = LocalDateTime.now(ZONE_WIB);
+
+        // Nonaktifkan token lama yang belum terpakai agar hanya token terbaru yang berlaku
+        List<PasswordResetToken> unusedTokens = passwordResetTokenRepository.findByUserIdAndUsedAtIsNull(user.getId());
+        if (unusedTokens != null && !unusedTokens.isEmpty()) {
+            for (PasswordResetToken oldToken : unusedTokens) {
+                oldToken.setUsedAt(nowWib);
+            }
+            passwordResetTokenRepository.saveAll(unusedTokens);
+        }
+
+        String rawToken = generateSecureResetToken();
+        String tokenHash = TokenRevocationService.sha256Hex(rawToken);
+        long expiryMin = resetTokenExpiryMinutes > 0 ? resetTokenExpiryMinutes : 15L;
+        LocalDateTime expiresAtWib = nowWib.plusMinutes(expiryMin);
+
+        PasswordResetToken resetToken = new PasswordResetToken(user, tokenHash, expiresAtWib);
+        passwordResetTokenRepository.save(resetToken);
+
+        // Token hanya dikirim ke alamat email resmi yang tersimpan pada akun di database
+        passwordResetDeliveryService.deliverResetToken(user, rawToken, expiresAtWib);
+    }
+
+    @Transactional
+    public void resetPasswordWithToken(String rawToken, String newPassword) {
+        if (rawToken == null || rawToken.trim().isEmpty()) {
+            throw new IllegalArgumentException("Token reset password wajib diisi!");
+        }
+        validateNewPassword(newPassword);
+
+        String tokenHash = TokenRevocationService.sha256Hex(rawToken.trim());
+        PasswordResetToken resetToken = passwordResetTokenRepository.findByTokenHash(tokenHash)
+                .orElseThrow(() -> new IllegalArgumentException("Token reset password tidak valid!"));
+
+        if (resetToken.getUsedAt() != null) {
+            throw new IllegalArgumentException("Token reset password sudah pernah digunakan!");
+        }
+
+        LocalDateTime nowWib = LocalDateTime.now(ZONE_WIB);
+        if (resetToken.getExpiresAt() == null || nowWib.isAfter(resetToken.getExpiresAt())) {
+            throw new IllegalArgumentException("Token reset password telah kedaluwarsa! Silakan ajukan permintaan baru.");
+        }
+
+        User user = resetToken.getUser();
+        if (user == null || Boolean.FALSE.equals(user.getIsActive())) {
+            throw new IllegalArgumentException("Akun tidak aktif atau tidak ditemukan!");
+        }
+
+        user.setPassword(passwordEncoder.encode(newPassword));
+        userRepository.save(user);
+
+        resetToken.setUsedAt(nowWib);
+        passwordResetTokenRepository.save(resetToken);
+
+        // Cabut seluruh JWT lama milik pengguna secara persisten
+        tokenRevocationService.revokeAllUserTokensBefore(user.getId(), System.currentTimeMillis());
+    }
+
+    private void validateNewPassword(String newPassword) {
+        if (newPassword == null || newPassword.length() < 6) {
+            throw new IllegalArgumentException("Kata sandi baru minimal harus 6 karakter!");
+        }
+        if (newPassword.length() > 128) {
+            throw new IllegalArgumentException("Kata sandi baru maksimal 128 karakter!");
+        }
+    }
+
+    private String generateSecureResetToken() {
+        byte[] randomBytes = new byte[32];
+        SECURE_RANDOM.nextBytes(randomBytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
     }
 
     public void bindDevice(Integer userId, String deviceId) {

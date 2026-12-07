@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { presensiService, izinService } from '../services/api';
+import { authService, presensiService, izinService, fileService } from '../services/api';
 import {
   FileText, CheckCircle, XCircle, Users, Edit3, ShieldAlert,
   Printer, Download, Eye, X, History, Filter, AlertTriangle,
@@ -27,24 +27,61 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
   const [statusBaru, setStatusBaru] = useState('Hadir');
   const [alasanKoreksi, setAlasanKoreksi] = useState('');
 
-  // Audit Logs Modal
+  // Audit Logs Modal & Global Audit Log List
   const [showAuditModal, setShowAuditModal] = useState(false);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [allAuditLogs, setAllAuditLogs] = useState([]);
+  const [wilayahBinaan, setWilayahBinaan] = useState(null);
 
   // Izin Approval Modal (with Mandatory Catatan Fasil & Lightbox Viewer)
   const [showIzinModal, setShowIzinModal] = useState(false);
   const [selectedIzin, setSelectedIzin] = useState(null);
   const [izinDecisionStatus, setIzinDecisionStatus] = useState('Disetujui');
   const [catatanFasil, setCatatanFasil] = useState('');
-  const [lightboxImage, setLightboxImage] = useState(null);
+  const [lightboxFile, setLightboxFile] = useState(null);
+
+  const normalizeIpDisplay = (ip) => {
+    if (!ip || ip === '0:0:0:0:0:0:0:1' || ip === '::1') return '127.0.0.1';
+    return ip;
+  };
+
+  const formatTimestampWIB = (ts) => {
+    if (!ts) return '-';
+    return `${new Date(String(ts).replace(' ', 'T')).toLocaleString('id-ID')} WIB`;
+  };
 
   const loadData = async () => {
+    if (!user?.id) return;
     try {
-      const izinRes = await izinService.getAllIzin();
+      const isFasil = user.role === 'Fasil';
+      const izinRes = isFasil
+        ? await izinService.getIzinFasil(user.id)
+        : await izinService.getAllIzin();
       if (izinRes.success) setIzinList(izinRes.data);
 
-      const presRes = await presensiService.getAllPresensi();
-      if (presRes.success) setPresensiList(presRes.data);
+      const presRes = isFasil
+        ? await presensiService.getPresensiFasilBinaan(user.id)
+        : await presensiService.getAllPresensi();
+      if (presRes.success) {
+        const sorted = [...presRes.data].sort((a, b) => {
+          const tA = a.waktuAbsen ? new Date(a.waktuAbsen.replace(' ', 'T')).getTime() : 0;
+          const tB = b.waktuAbsen ? new Date(b.waktuAbsen.replace(' ', 'T')).getTime() : 0;
+          return tB - tA;
+        });
+        setPresensiList(sorted);
+      }
+
+      const auditRes = await presensiService.getAllAuditLogs();
+      if (auditRes.success) {
+        setAllAuditLogs(auditRes.data || []);
+      }
+
+      if (isFasil) {
+        const alokasiRes = await authService.getMyAlokasi();
+        if (alokasiRes.success) {
+          setWilayahBinaan(alokasiRes.data);
+        }
+      }
     } catch (err) {
       console.error(err);
     }
@@ -52,7 +89,35 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [user]);
+
+  const handleOpenProtectedImage = async (filePath, title = 'Pratinjau Dokumen / Bukti') => {
+    try {
+      const fileData = await fileService.fetchProtectedFile(filePath);
+      if (fileData) {
+        setLightboxFile({ ...fileData, title });
+      }
+    } catch (err) {
+      alert(err.response?.status === 403
+        ? 'Anda tidak memiliki hak akses untuk melihat berkas ini.'
+        : 'Berkas bukti tidak ditemukan atau gagal dimuat.');
+    }
+  };
+
+  const closeLightbox = () => {
+    if (lightboxFile?.url) {
+      window.URL.revokeObjectURL(lightboxFile.url);
+    }
+    setLightboxFile(null);
+  };
+
+  const handleExportExcel = async () => {
+    try {
+      await presensiService.downloadPresensiExcel();
+    } catch (err) {
+      alert('Gagal mengunduh file Excel rekapitulasi presensi.');
+    }
+  };
 
   // Open Izin Review Modal
   const handleOpenIzinReview = (item, decision) => {
@@ -74,8 +139,7 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
       const res = await izinService.reviewIzin(
         selectedIzin.id,
         izinDecisionStatus,
-        catatanFasil,
-        user?.id || 2
+        catatanFasil
       );
       if (res.success) {
         setMessage(`Pengajuan izin ${selectedIzin.user?.nama} telah diperbarui: ${izinDecisionStatus}`);
@@ -107,9 +171,7 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
       const res = await presensiService.koreksiPresensi(
         selectedPresensi.id,
         statusBaru,
-        alasanKoreksi,
-        user?.id || 2,
-        user?.nama || 'Fasilitator Utama'
+        alasanKoreksi
       );
       if (res.success) {
         setMessage(`Koreksi presensi berhasil dicatat ke Immutable Audit Trail Log!`);
@@ -157,7 +219,11 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
                'Monitoring & Ringkasan Presensi Binaan'}
             </h1>
             <p style={{ fontSize: '0.85rem', color: '#cbd5e1', margin: 0 }}>
-              Wilayah Binaan: <strong>{user?.lorongBinaan || 'Lorong 1'} • Gedung Asrama Putra A</strong>
+              {user?.role === 'Admin' ? (
+                <>Cakupan Akses: <strong>Seluruh Gedung &amp; Lorong Asrama UNAND</strong></>
+              ) : (
+                <>Wilayah Binaan: <strong>{wilayahBinaan?.label || user?.lorongBinaan || 'Belum dialokasikan'}</strong></>
+              )}
             </p>
           </div>
 
@@ -169,15 +235,13 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
             >
               <Printer size={16} /> Cetak Laporan
             </button>
-            <a
-              href={presensiService.exportPresensiExcelUrl()}
-              target="_blank"
-              rel="noreferrer"
+            <button
+              onClick={handleExportExcel}
               className="btn btn-secondary"
-              style={{ background: '#059669', color: '#fff', border: 'none', padding: '0.5rem 1rem', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '6px', textDecoration: 'none' }}
+              style={{ background: '#059669', color: '#fff', border: 'none', padding: '0.5rem 1rem', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '6px' }}
             >
               <Download size={16} /> Ekspor Excel
-            </a>
+            </button>
           </div>
         </div>
       </div>
@@ -326,10 +390,7 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
                         <td>
                           {item.fileBukti ? (
                             <button
-                              onClick={() => {
-                                const url = item.fileBukti.startsWith('http') ? item.fileBukti : `http://localhost:8080${item.fileBukti.startsWith('/') ? '' : '/'}${item.fileBukti}`;
-                                setLightboxImage(url);
-                              }}
+                              onClick={() => handleOpenProtectedImage(item.fileBukti)}
                               className="btn btn-secondary"
                               style={{ padding: '0.2rem 0.5rem', fontSize: '0.7rem' }}
                             >
@@ -428,10 +489,7 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
                       <td>
                         {item.fileBukti ? (
                           <button
-                            onClick={() => {
-                              const url = item.fileBukti.startsWith('http') ? item.fileBukti : `http://localhost:8080${item.fileBukti.startsWith('/') ? '' : '/'}${item.fileBukti}`;
-                              setLightboxImage(url);
-                            }}
+                            onClick={() => handleOpenProtectedImage(item.fileBukti)}
                             className="btn btn-secondary"
                             style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '4px' }}
                           >
@@ -468,9 +526,19 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
                             </button>
                           </div>
                         ) : (
-                          <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
-                            Catatan: {item.catatanFasil || '-'}
-                          </span>
+                          <div style={{ fontSize: '0.75rem', color: '#475569' }}>
+                            <div>Catatan: {item.catatanFasil || '-'}</div>
+                            {item.fasil?.nama && (
+                              <div style={{ color: '#0f172a', marginTop: '2px' }}>
+                                Verifikator: <strong>{item.fasil.nama}</strong>
+                              </div>
+                            )}
+                            {item.reviewedAt && (
+                              <div style={{ fontSize: '0.7rem', color: '#64748b' }}>
+                                {formatTimestampWIB(item.reviewedAt)}
+                              </div>
+                            )}
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -541,11 +609,11 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
                   <th>No</th>
                   <th>Nama Penghuni</th>
                   <th>NIM</th>
-                  <th>Tanggal</th>
+                  <th>Tanggal & Waktu</th>
                   <th>Sesi</th>
                   <th>Status Presensi</th>
                   <th>Jarak Geofence</th>
-                  <th>Foto Geotag</th>
+                  <th>Bukti Foto / Izin</th>
                   <th>Aksi Koreksi</th>
                 </tr>
               </thead>
@@ -586,7 +654,14 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
                       <td>{idx + 1}</td>
                       <td><strong>{p.user?.nama}</strong></td>
                       <td>{p.user?.nim}</td>
-                      <td>{p.tanggal}</td>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>{p.tanggal}</div>
+                        <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
+                          {p.waktuAbsen
+                            ? `${new Date(p.waktuAbsen.replace(' ', 'T')).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })} WIB`
+                            : '-'}
+                        </div>
+                      </td>
                       <td>
                         <span className="badge-role" style={{ background: '#f8fafc', color: '#334155' }}>
                           {p.jenisPresensi}
@@ -601,21 +676,33 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
                         </span>
                       </td>
                       <td style={{ fontSize: '0.75rem' }}>
-                        {p.distanceMeters ? `${Math.round(p.distanceMeters)}m` : '0m'}
+                        {p.distanceMeters != null ? `${Math.round(p.distanceMeters)} m` : '-'}
                       </td>
                       <td>
-                        {p.fotoWajah ? (
-                          <button
-                            onClick={() => {
-                              const url = p.fotoWajah.startsWith('http') ? p.fotoWajah : `http://localhost:8080${p.fotoWajah.startsWith('/') ? '' : '/'}${p.fotoWajah}`;
-                              setLightboxImage(url);
-                            }}
-                            className="btn btn-secondary"
-                            style={{ padding: '0.2rem 0.5rem', fontSize: '0.7rem' }}
-                          >
-                            Lihat
-                          </button>
-                        ) : '-'}
+                        <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                          {p.fotoWajah && (
+                            <button
+                              onClick={() => handleOpenProtectedImage(p.fotoWajah, `Foto Presensi — ${p.user?.nama || ''}`)}
+                              className="btn btn-secondary"
+                              style={{ padding: '0.25rem 0.55rem', fontSize: '0.72rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                            >
+                              <Eye size={12} /> Lihat Foto
+                            </button>
+                          )}
+                          {p.buktiIzinUrl && (
+                            <button
+                              onClick={() => handleOpenProtectedImage(p.buktiIzinUrl, `Bukti Izin (${p.izinKategori || 'Izin'}) — ${p.user?.nama || ''}`)}
+                              className="btn btn-secondary"
+                              title={`Lihat dokumen bukti izin (${p.izinKategori || 'Izin'})`}
+                              style={{ padding: '0.25rem 0.55rem', fontSize: '0.72rem', display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#eef2ff', color: '#3730a3', borderColor: '#c7d2fe' }}
+                            >
+                              <FileText size={12} /> Bukti Izin
+                            </button>
+                          )}
+                          {!p.fotoWajah && !p.buktiIzinUrl && (
+                            <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>-</span>
+                          )}
+                        </div>
                       </td>
                       <td>
                         <div style={{ display: 'flex', gap: '0.35rem' }}>
@@ -637,6 +724,75 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
                           </button>
                         </div>
                       </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* --- GLOBAL IMMUTABLE AUDIT LOG PANEL PADA TAB REKAP --- */}
+      {currentTab === 'rekap' && (
+        <div className="card" style={{ marginTop: '1.5rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div>
+              <h3 style={{ fontSize: '1.05rem', fontWeight: 700, margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <History size={18} color="#1e3a8a" /> Riwayat Audit Log Koreksi &amp; Verifikasi (Immutable)
+              </h3>
+              <p style={{ fontSize: '0.78rem', color: '#64748b', margin: '0.2rem 0 0' }}>
+                Seluruh aktivitas koreksi presensi dan verifikasi izin dicatat otomatis dengan identitas pelaku dari JWT serta IP Address.
+              </p>
+            </div>
+            <span className="badge-role" style={{ background: '#eff6ff', color: '#1d4ed8', fontWeight: 700 }}>
+              {allAuditLogs.length} Catatan Audit
+            </span>
+          </div>
+
+          <div className="table-container">
+            <table>
+              <thead>
+                <tr>
+                  <th>No</th>
+                  <th>Waktu (WIB)</th>
+                  <th>Nama Fasilitator / Pelaku</th>
+                  <th>IP Address</th>
+                  <th>Penghuni (NIM)</th>
+                  <th>Tanggal &amp; Sesi</th>
+                  <th>Perubahan Status</th>
+                  <th>Alasan / Catatan</th>
+                </tr>
+              </thead>
+              <tbody>
+                {allAuditLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan="8" style={{ textAlign: 'center', color: '#94a3b8', padding: '1.5rem' }}>
+                      Belum ada riwayat Audit Log pada cakupan data Anda.
+                    </td>
+                  </tr>
+                ) : (
+                  allAuditLogs.map((log, idx) => (
+                    <tr key={log.id}>
+                      <td>{idx + 1}</td>
+                      <td style={{ fontSize: '0.78rem', whiteSpace: 'nowrap' }}>{formatTimestampWIB(log.timestamp)}</td>
+                      <td><strong>{log.fasilNama || '-'}</strong></td>
+                      <td style={{ fontFamily: 'monospace', fontSize: '0.78rem', color: '#334155' }}>
+                        {normalizeIpDisplay(log.ipAddress)}
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 600, fontSize: '0.82rem' }}>{log.presensi?.user?.nama || '-'}</div>
+                        <div style={{ fontSize: '0.72rem', color: '#64748b' }}>{log.presensi?.user?.nim || '-'}</div>
+                      </td>
+                      <td style={{ fontSize: '0.78rem' }}>
+                        {log.presensi?.tanggal || '-'} • {log.presensi?.jenisPresensi || '-'}
+                      </td>
+                      <td style={{ fontSize: '0.78rem', whiteSpace: 'nowrap' }}>
+                        <span style={{ color: '#dc2626', textDecoration: 'line-through' }}>{log.statusLama}</span>
+                        {' '}➔{' '}
+                        <strong style={{ color: '#059669' }}>{log.statusBaru}</strong>
+                      </td>
+                      <td style={{ fontSize: '0.78rem', color: '#334155' }}>{log.alasan || '-'}</td>
                     </tr>
                   ))
                 )}
@@ -760,15 +916,17 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
                     marginBottom: '0.75rem',
                     background: '#f8fafc'
                   }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', color: '#64748b', marginBottom: '0.35rem' }}>
-                      <span>Oleh: <strong>{log.fasilNama}</strong> (IP: {log.ipAddress || '127.0.0.1'})</span>
-                      <span>{new Date(log.timestamp).toLocaleString('id-ID')}</span>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', fontSize: '0.8rem', color: '#475569', marginBottom: '0.35rem' }}>
+                      <span>
+                        Pelaku: <strong style={{ color: '#0f172a' }}>{log.fasilNama || '-'}</strong> • IP Address: <code style={{ background: '#e2e8f0', padding: '1px 6px', borderRadius: '4px', color: '#0f172a' }}>{normalizeIpDisplay(log.ipAddress)}</code>
+                      </span>
+                      <span>{formatTimestampWIB(log.timestamp)}</span>
                     </div>
                     <div style={{ fontSize: '0.85rem', marginBottom: '0.35rem' }}>
                       Perubahan: <span style={{ color: '#dc2626', textDecoration: 'line-through' }}>{log.statusLama}</span> ➔ <strong style={{ color: '#059669' }}>{log.statusBaru}</strong>
                     </div>
                     <div style={{ fontSize: '0.8rem', color: '#334155', fontStyle: 'italic' }}>
-                      " {log.alasan} "
+                      &ldquo; {log.alasan} &rdquo;
                     </div>
                   </div>
                 ))
@@ -778,8 +936,8 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
         </div>
       )}
 
-      {/* --- LIGHTBOX VIEWER FOR PROOF / WATERMARKED PHOTOS --- */}
-      {lightboxImage && (
+      {/* --- LIGHTBOX VIEWER FOR PROOF / WATERMARKED PHOTOS (GAMBAR & PDF) --- */}
+      {lightboxFile && (
         <div style={{
           position: 'fixed',
           top: 0,
@@ -793,9 +951,9 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
           justifyContent: 'center',
           padding: '1.5rem'
         }}>
-          <div style={{ position: 'relative', maxWidth: '850px', width: '100%', textAlign: 'center' }}>
+          <div style={{ position: 'relative', maxWidth: '880px', width: '100%', textAlign: 'center' }}>
             <button
-              onClick={() => setLightboxImage(null)}
+              onClick={closeLightbox}
               style={{
                 position: 'absolute',
                 top: '-45px',
@@ -813,11 +971,37 @@ const DashboardFasil = ({ activeTab = 'dashboard' }) => {
             >
               <X size={20} />
             </button>
-            <img
-              src={lightboxImage}
-              alt="Lightbox View"
-              style={{ maxHeight: '82vh', maxWidth: '100%', borderRadius: '12px', border: '2px solid #f59e0b', boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.5)' }}
-            />
+            {lightboxFile.isPdf ? (
+              <div style={{ background: '#fff', borderRadius: '12px', overflow: 'hidden', border: '2px solid #f59e0b' }}>
+                <iframe
+                  src={lightboxFile.url}
+                  title={lightboxFile.title || 'Dokumen PDF'}
+                  style={{ width: '100%', height: '76vh', border: 'none' }}
+                />
+                <div style={{ padding: '0.6rem', background: '#f8fafc', borderTop: '1px solid #e2e8f0' }}>
+                  <a
+                    href={lightboxFile.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-secondary"
+                    style={{ fontSize: '0.8rem', padding: '0.35rem 0.75rem', textDecoration: 'none' }}
+                  >
+                    Buka PDF di Tab Baru
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <img
+                src={lightboxFile.url}
+                alt={lightboxFile.title || 'Lightbox View'}
+                style={{ maxHeight: '82vh', maxWidth: '100%', borderRadius: '12px', border: '2px solid #f59e0b', boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.5)' }}
+              />
+            )}
+            {lightboxFile.title && (
+              <div style={{ color: '#f8fafc', marginTop: '0.65rem', fontSize: '0.85rem', fontWeight: 600 }}>
+                {lightboxFile.title}
+              </div>
+            )}
           </div>
         </div>
       )}

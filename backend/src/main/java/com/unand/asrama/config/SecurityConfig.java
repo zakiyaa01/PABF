@@ -1,9 +1,11 @@
 package com.unand.asrama.config;
 
 import com.unand.asrama.security.JwtAuthenticationFilter;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -38,12 +40,45 @@ public class SecurityConfig {
             .cors(cors -> cors.configurationSource(corsConfigurationSource()))
             .csrf(csrf -> csrf.disable())
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .exceptionHandling(ex -> ex
+                .authenticationEntryPoint((request, response, authException) -> {
+                    response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                    response.setContentType("application/json;charset=UTF-8");
+                    response.getWriter().write(
+                            "{\"success\":false,\"message\":\"Autentikasi diperlukan. Silakan login terlebih dahulu.\",\"data\":null}"
+                    );
+                })
+                .accessDeniedHandler((request, response, accessDeniedException) -> {
+                    response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+                    response.setContentType("application/json;charset=UTF-8");
+                    response.getWriter().write(
+                            "{\"success\":false,\"message\":\"Akses ditolak. Anda tidak memiliki hak akses untuk fitur ini.\",\"data\":null}"
+                    );
+                })
+            )
             .authorizeHttpRequests(auth -> auth
-                .requestMatchers("/api/auth/**").permitAll()
-                .requestMatchers("/uploads/**", "/static/**", "/error").permitAll()
-                .requestMatchers("/api/admin/**").hasAnyRole("ADMIN")
+                .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                .requestMatchers(
+                        "/api/auth/login",
+                        "/api/auth/refresh",
+                        "/api/auth/logout",
+                        "/api/auth/forgot-password",
+                        "/api/auth/reset-password"
+                ).permitAll()
+                .requestMatchers("/static/**", "/error").permitAll()
+                .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                .requestMatchers("/api/auth/bind-device", "/api/auth/unbind-device/**").hasRole("ADMIN")
                 .requestMatchers("/api/fasil/**").hasAnyRole("FASIL", "ADMIN")
-                .requestMatchers("/api/presensi/**", "/api/izin/**", "/api/users/**", "/api/gedung/**", "/api/kamar/**").permitAll()
+                .requestMatchers(
+                        "/api/presensi/**",
+                        "/api/izin/**",
+                        "/api/auth/me",
+                        "/api/auth/me/**",
+                        "/api/auth/profile",
+                        "/api/auth/change-password",
+                        "/api/auth/my-alokasi",
+                        "/uploads/**"
+                ).authenticated()
                 .anyRequest().authenticated()
             );
 
@@ -58,8 +93,8 @@ public class SecurityConfig {
         configuration.setAllowedOriginPatterns(List.of("*"));
         configuration.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(Arrays.asList("Authorization", "Content-Type", "X-Requested-With", "Accept", "X-Device-Id"));
+        configuration.setExposedHeaders(Arrays.asList("Content-Disposition", "Content-Type"));
         configuration.setAllowCredentials(true);
-
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", configuration);
         return source;

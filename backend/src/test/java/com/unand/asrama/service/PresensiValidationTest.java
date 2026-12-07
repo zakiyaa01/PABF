@@ -289,4 +289,19 @@ class PresensiValidationTest {
                 presensiService.submitPresensi(req, "farhan@unand.ac.id"));
         assertTrue(ex.getMessage().contains("Pelanggaran Keamanan"));
     }
+
+    @Test
+    @DisplayName("Rekapitulasi getAllPresensi menggunakan pengurutan waktu absen terbaru (DESC)")
+    void testGetAllPresensi_UsesDescendingOrder() {
+        Presensi older = new Presensi(penghuniGedungA, java.time.LocalDate.now().minusDays(1),
+                java.time.LocalDateTime.now().minusDays(1), Presensi.JenisPresensi.SUBUH, Presensi.StatusPresensi.Hadir, "Lama");
+        Presensi newer = new Presensi(penghuniGedungA, java.time.LocalDate.now(),
+                java.time.LocalDateTime.now(), Presensi.JenisPresensi.MALAM, Presensi.StatusPresensi.Hadir, "Baru");
+        when(presensiRepository.findAllByOrderByWaktuAbsenDesc()).thenReturn(java.util.List.of(newer, older));
+
+        java.util.List<Presensi> result = presensiService.getAllPresensi();
+        assertEquals(2, result.size());
+        assertEquals("Baru", result.get(0).getKeterangan());
+        assertEquals("Lama", result.get(1).getKeterangan());
+    }
 }

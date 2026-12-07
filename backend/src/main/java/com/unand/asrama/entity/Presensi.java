@@ -72,6 +72,15 @@ public class Presensi {
     @Column(name = "keterangan", columnDefinition = "TEXT")
     private String keterangan;
 
+    @Transient
+    private String buktiIzinUrl;
+
+    @Transient
+    private Integer izinId;
+
+    @Transient
+    private String izinKategori;
+
     public Presensi() {
     }
 
@@ -218,5 +227,29 @@ public class Presensi {
 
     public void setKeterangan(String keterangan) {
         this.keterangan = keterangan;
+    }
+
+    public String getBuktiIzinUrl() {
+        return buktiIzinUrl;
+    }
+
+    public void setBuktiIzinUrl(String buktiIzinUrl) {
+        this.buktiIzinUrl = buktiIzinUrl;
+    }
+
+    public Integer getIzinId() {
+        return izinId;
+    }
+
+    public void setIzinId(Integer izinId) {
+        this.izinId = izinId;
+    }
+
+    public String getIzinKategori() {
+        return izinKategori;
+    }
+
+    public void setIzinKategori(String izinKategori) {
+        this.izinKategori = izinKategori;
     }
 }

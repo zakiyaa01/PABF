@@ -2,12 +2,13 @@ package com.unand.asrama.controller;
 
 import com.unand.asrama.dto.ApiResponse;
 import com.unand.asrama.dto.UserManageRequest;
+import com.unand.asrama.entity.FasilAlokasi;
 import com.unand.asrama.entity.Gedung;
 import com.unand.asrama.entity.Kamar;
 import com.unand.asrama.entity.User;
-import com.unand.asrama.repository.GedungRepository;
-import com.unand.asrama.repository.KamarRepository;
+import com.unand.asrama.service.AuthService;
 import com.unand.asrama.service.MasterDataService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
@@ -28,10 +29,7 @@ public class MasterDataController {
     private MasterDataService masterDataService;
 
     @Autowired
-    private GedungRepository gedungRepository;
-
-    @Autowired
-    private KamarRepository kamarRepository;
+    private AuthService authService;
 
     // --- User Master CRUD ---
 
@@ -76,9 +74,10 @@ public class MasterDataController {
     }
 
     @PatchMapping("/users/{id}/toggle-active")
-    public ResponseEntity<ApiResponse<User>> toggleActive(@PathVariable Integer id) {
+    public ResponseEntity<ApiResponse<User>> toggleActive(@PathVariable Integer id, HttpServletRequest servletRequest) {
         try {
-            User user = masterDataService.toggleActive(id);
+            Integer actorId = (Integer) servletRequest.getAttribute("authenticatedUserId");
+            User user = masterDataService.toggleActive(id, actorId);
             String status = Boolean.TRUE.equals(user.getIsActive()) ? "diaktifkan" : "dinonaktifkan";
             return ResponseEntity.ok(ApiResponse.success("Akun berhasil " + status + "!", user));
         } catch (Exception e) {
@@ -97,15 +96,94 @@ public class MasterDataController {
         }
     }
 
-    // --- Dynamic Mapping & Room Allocation ---
-
-    @PostMapping("/fasil/assign-lorong")
-    public ResponseEntity<ApiResponse<String>> assignFasilToLorong(@RequestBody Map<String, Object> payload) {
+    @PostMapping("/users/{id}/bind-device")
+    public ResponseEntity<ApiResponse<String>> bindUserDevice(@PathVariable Integer id, @RequestBody Map<String, String> payload) {
         try {
-            Integer fasilId = (Integer) payload.get("fasilId");
-            String lorong = (String) payload.get("lorong");
-            masterDataService.assignFasilToLorong(fasilId, lorong);
-            return ResponseEntity.ok(ApiResponse.success("Fasilitator berhasil dialokasikan ke " + lorong + "!", "SUCCESS"));
+            String deviceId = payload.get("deviceId");
+            if (deviceId == null || deviceId.trim().isEmpty()) {
+                return ResponseEntity.badRequest().body(ApiResponse.error("Device ID wajib diisi!"));
+            }
+            authService.bindDevice(id, deviceId.trim());
+            return ResponseEntity.ok(ApiResponse.success("Perangkat pengguna berhasil dikunci (Bind Device)!", "SUCCESS"));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @PostMapping("/users/{id}/unbind-device")
+    public ResponseEntity<ApiResponse<String>> unbindUserDevice(@PathVariable Integer id) {
+        try {
+            authService.unbindDevice(id);
+            return ResponseEntity.ok(ApiResponse.success("Ikatan perangkat pengguna berhasil dilepas (Unbind Device)!", "SUCCESS"));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    // --- Dynamic Multi-Lorong & Multi-Gedung Fasil Allocation (fasil_alokasi) ---
+
+    @GetMapping("/fasil/alokasi")
+    public ResponseEntity<ApiResponse<List<FasilAlokasi>>> getAllFasilAlokasi() {
+        try {
+            return ResponseEntity.ok(ApiResponse.success("Daftar alokasi Fasilitator berhasil diambil", masterDataService.getAllFasilAlokasi()));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @GetMapping("/fasil/alokasi/rekonsiliasi")
+    public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getFasilAlokasiReconciliation() {
+        try {
+            return ResponseEntity.ok(ApiResponse.success(
+                    "Status rekonsiliasi alokasi Fasilitator berhasil diambil",
+                    masterDataService.getFasilAlokasiReconciliation()
+            ));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @PostMapping({"/fasil/assign-lorong", "/fasil/alokasi"})
+    public ResponseEntity<ApiResponse<FasilAlokasi>> assignFasilToLorong(@RequestBody Map<String, Object> payload) {
+        try {
+            Integer fasilId = parseIntegerField(payload.get("fasilId"), "Fasilitator");
+            Integer gedungId = parseIntegerField(payload.get("gedungId"), "Gedung");
+            String lorong = payload.get("lorong") != null ? payload.get("lorong").toString().trim() : null;
+            boolean confirmReconcile = payload.get("confirmReconcile") != null
+                    && Boolean.parseBoolean(payload.get("confirmReconcile").toString());
+
+            FasilAlokasi saved = masterDataService.assignFasilToLorong(fasilId, gedungId, lorong, confirmReconcile);
+            return ResponseEntity.ok(ApiResponse.success(
+                    "Fasilitator berhasil dialokasikan ke " + saved.getGedung().getNama() + " - " + saved.getLorong() + "!",
+                    saved
+            ));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @PutMapping("/fasil/alokasi/{id}")
+    public ResponseEntity<ApiResponse<FasilAlokasi>> updateFasilAlokasi(
+            @PathVariable Integer id,
+            @RequestBody Map<String, Object> payload
+    ) {
+        try {
+            Integer fasilId = parseIntegerField(payload.get("fasilId"), "Fasilitator");
+            boolean confirmReconcile = payload.get("confirmReconcile") != null
+                    && Boolean.parseBoolean(payload.get("confirmReconcile").toString());
+
+            FasilAlokasi updated = masterDataService.updateFasilAlokasi(id, fasilId, confirmReconcile);
+            return ResponseEntity.ok(ApiResponse.success("Alokasi Fasilitator berhasil diperbarui!", updated));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @DeleteMapping("/fasil/alokasi/{id}")
+    public ResponseEntity<ApiResponse<String>> deleteFasilAlokasi(@PathVariable Integer id) {
+        try {
+            masterDataService.deleteFasilAlokasi(id);
+            return ResponseEntity.ok(ApiResponse.success("Alokasi Fasilitator berhasil dilepas!", "DELETED"));
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
         }
@@ -148,27 +226,107 @@ public class MasterDataController {
         }
     }
 
-    // --- Gedung & Kamar Endpoints ---
+    // --- Gedung & Kamar CRUD Endpoints ---
 
     @GetMapping("/gedung")
     public ResponseEntity<ApiResponse<List<Gedung>>> getAllGedung() {
-        return ResponseEntity.ok(ApiResponse.success("Data gedung berhasil diambil", gedungRepository.findAll()));
+        return ResponseEntity.ok(ApiResponse.success("Data gedung berhasil diambil", masterDataService.getAllGedung()));
     }
 
     @PostMapping("/gedung")
     public ResponseEntity<ApiResponse<Gedung>> createGedung(@RequestBody Gedung gedung) {
-        Gedung saved = gedungRepository.save(gedung);
-        return ResponseEntity.ok(ApiResponse.success("Gedung berhasil ditambahkan", saved));
+        try {
+            Gedung saved = masterDataService.createGedung(gedung);
+            return ResponseEntity.ok(ApiResponse.success("Gedung berhasil ditambahkan!", saved));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @PutMapping("/gedung/{id}")
+    public ResponseEntity<ApiResponse<Gedung>> updateGedung(@PathVariable Integer id, @RequestBody Gedung gedung) {
+        try {
+            Gedung updated = masterDataService.updateGedung(id, gedung);
+            return ResponseEntity.ok(ApiResponse.success("Data gedung berhasil diperbarui!", updated));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @DeleteMapping("/gedung/{id}")
+    public ResponseEntity<ApiResponse<String>> deleteGedung(@PathVariable Integer id) {
+        try {
+            masterDataService.deleteGedung(id);
+            return ResponseEntity.ok(ApiResponse.success("Gedung berhasil dihapus!", "DELETED"));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
     }
 
     @GetMapping("/kamar")
     public ResponseEntity<ApiResponse<List<Kamar>>> getAllKamar() {
-        return ResponseEntity.ok(ApiResponse.success("Data kamar berhasil diambil", kamarRepository.findAll()));
+        return ResponseEntity.ok(ApiResponse.success("Data kamar berhasil diambil", masterDataService.getAllKamar()));
     }
 
     @PostMapping("/kamar")
-    public ResponseEntity<ApiResponse<Kamar>> createKamar(@RequestBody Kamar kamar) {
-        Kamar saved = kamarRepository.save(kamar);
-        return ResponseEntity.ok(ApiResponse.success("Kamar berhasil ditambahkan", saved));
+    public ResponseEntity<ApiResponse<Kamar>> createKamar(@RequestBody Map<String, Object> payload) {
+        try {
+            String noKamar = payload.get("noKamar") != null ? payload.get("noKamar").toString() : null;
+            Integer lantai = parseIntegerField(payload.get("lantai"), "Lantai");
+            String lorong = payload.get("lorong") != null ? payload.get("lorong").toString() : null;
+            Integer gedungId = extractGedungId(payload);
+
+            Kamar saved = masterDataService.createKamar(noKamar, lantai, lorong, gedungId);
+            return ResponseEntity.ok(ApiResponse.success("Kamar berhasil ditambahkan!", saved));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @PutMapping("/kamar/{id}")
+    public ResponseEntity<ApiResponse<Kamar>> updateKamar(@PathVariable Integer id, @RequestBody Map<String, Object> payload) {
+        try {
+            String noKamar = payload.get("noKamar") != null ? payload.get("noKamar").toString() : null;
+            Integer lantai = parseIntegerField(payload.get("lantai"), "Lantai");
+            String lorong = payload.get("lorong") != null ? payload.get("lorong").toString() : null;
+            Integer gedungId = extractGedungId(payload);
+
+            Kamar updated = masterDataService.updateKamar(id, noKamar, lantai, lorong, gedungId);
+            return ResponseEntity.ok(ApiResponse.success("Data kamar berhasil diperbarui!", updated));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @DeleteMapping("/kamar/{id}")
+    public ResponseEntity<ApiResponse<String>> deleteKamar(@PathVariable Integer id) {
+        try {
+            masterDataService.deleteKamar(id);
+            return ResponseEntity.ok(ApiResponse.success("Kamar berhasil dihapus!", "DELETED"));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    private Integer parseIntegerField(Object value, String fieldLabel) {
+        if (value == null || value.toString().trim().isEmpty()) {
+            throw new IllegalArgumentException(fieldLabel + " wajib diisi!");
+        }
+        try {
+            return Integer.valueOf(value.toString().trim());
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException("Format " + fieldLabel + " tidak valid!");
+        }
+    }
+
+    private Integer extractGedungId(Map<String, Object> payload) {
+        if (payload.get("gedungId") != null && !payload.get("gedungId").toString().trim().isEmpty()) {
+            return parseIntegerField(payload.get("gedungId"), "Gedung");
+        }
+        Object gedungObj = payload.get("gedung");
+        if (gedungObj instanceof Map<?, ?> map && map.get("id") != null) {
+            return parseIntegerField(map.get("id"), "Gedung");
+        }
+        throw new IllegalArgumentException("Gedung kamar wajib dipilih!");
     }
 }

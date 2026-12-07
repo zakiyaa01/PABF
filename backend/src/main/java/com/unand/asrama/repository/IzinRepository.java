@@ -19,4 +19,5 @@ public interface IzinRepository extends JpaRepository<Izin, Integer> {
     List<Izin> findByUserIdAndStatusAndTglMulaiLessThanEqualAndTglSelesaiGreaterThanEqual(
             Integer userId, Izin.StatusIzin status, LocalDate date1, LocalDate date2
     );
+    Optional<Izin> findFirstByFileBuktiEndingWith(String filename);
 }

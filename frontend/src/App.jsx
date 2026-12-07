@@ -7,6 +7,7 @@ import Sidebar from './components/Sidebar';
 import DashboardPenghuni from './pages/DashboardPenghuni';
 import DashboardFasil from './pages/DashboardFasil';
 import DashboardAdmin from './pages/DashboardAdmin';
+import ProfilePage from './pages/ProfilePage';
 
 const ProtectedRoute = ({ children }) => {
   const { user } = useAuth();
@@ -39,6 +40,9 @@ const DashboardRouter = () => {
   const location = useLocation();
   const path = location.pathname.split('/')[1] || 'dashboard';
 
+  if (path === 'profile') {
+    return <ProfilePage />;
+  }
   if (user?.role === 'Penghuni') {
     return <DashboardPenghuni activeTab={path} />;
   }

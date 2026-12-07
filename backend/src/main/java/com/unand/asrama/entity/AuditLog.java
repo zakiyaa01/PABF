@@ -12,28 +12,28 @@ public class AuditLog {
     private Integer id;
 
     @ManyToOne(fetch = FetchType.EAGER)
-    @JoinColumn(name = "presensi_id", nullable = false)
+    @JoinColumn(name = "presensi_id", nullable = false, updatable = false)
     private Presensi presensi;
 
-    @Column(name = "fasil_id", nullable = false)
+    @Column(name = "fasil_id", nullable = false, updatable = false)
     private Integer fasilId;
 
-    @Column(name = "fasil_nama", nullable = false, length = 100)
+    @Column(name = "fasil_nama", nullable = false, length = 100, updatable = false)
     private String fasilNama;
 
     @Column(name = "timestamp", nullable = false, updatable = false)
     private LocalDateTime timestamp = LocalDateTime.now();
 
-    @Column(name = "status_lama", nullable = false, length = 20)
+    @Column(name = "status_lama", nullable = false, length = 20, updatable = false)
     private String statusLama;
 
-    @Column(name = "status_baru", nullable = false, length = 20)
+    @Column(name = "status_baru", nullable = false, length = 20, updatable = false)
     private String statusBaru;
 
-    @Column(name = "ip_address", length = 50)
+    @Column(name = "ip_address", length = 50, updatable = false)
     private String ipAddress;
 
-    @Column(name = "alasan", nullable = false, columnDefinition = "TEXT")
+    @Column(name = "alasan", nullable = false, columnDefinition = "TEXT", updatable = false)
     private String alasan;
 
     public AuditLog() {

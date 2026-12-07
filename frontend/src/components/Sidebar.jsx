@@ -1,7 +1,7 @@
 import React from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { LayoutDashboard, CheckSquare, FileText, Users, Building, Shield } from 'lucide-react';
+import { LayoutDashboard, CheckSquare, FileText, Users, Building, Shield, User as UserIcon } from 'lucide-react';
 
 const Sidebar = ({ isOpen, setIsOpen }) => {
   const { user } = useAuth();
@@ -86,6 +86,14 @@ const Sidebar = ({ isOpen, setIsOpen }) => {
             </li>
           </>
         )}
+
+        <li
+          className={`sidebar-item ${activeTab === 'profile' ? 'active' : ''}`}
+          onClick={() => handleNav('/profile')}
+        >
+          <UserIcon size={18} />
+          <span>Profil Saya</span>
+        </li>
       </ul>
     </aside>
   );

@@ -45,7 +45,7 @@ public class DataInitializer implements CommandLineRunner {
         public void run(String... args) throws Exception {
                 System.out.println("🌱 Initializing & verifying Enterprise master accounts for Asrama UNAND...");
 
-                // 1. Ensure Gedungs exist
+                // 1. Ensure Gedungs exist & have valid coordinates
                 Gedung gedungA = gedungRepository.findAll().stream().findFirst().orElseGet(() -> {
                         Gedung g = new Gedung(
                                         "Gedung Asrama Putra A",
@@ -55,6 +55,13 @@ public class DataInitializer implements CommandLineRunner {
                                         "70:3a:0e:aa:bb:cc");
                         return gedungRepository.save(g);
                 });
+                if (gedungA.getLatitude() == null || gedungA.getLongitude() == null) {
+                        gedungA.setLatitude(new BigDecimal("-0.914231"));
+                        gedungA.setLongitude(new BigDecimal("100.466012"));
+                        gedungA.setRadiusMeter(50.0);
+                        gedungA.setWifiBssid("70:3a:0e:aa:bb:cc");
+                        gedungRepository.save(gedungA);
+                }
 
                 Gedung gedungB = gedungRepository.findAll().stream().skip(1).findFirst().orElseGet(() -> {
                         Gedung g = new Gedung(
@@ -65,6 +72,13 @@ public class DataInitializer implements CommandLineRunner {
                                         "70:3a:0e:aa:bb:dd");
                         return gedungRepository.save(g);
                 });
+                if (gedungB.getLatitude() == null || gedungB.getLongitude() == null) {
+                        gedungB.setLatitude(new BigDecimal("-0.914800"));
+                        gedungB.setLongitude(new BigDecimal("100.466500"));
+                        gedungB.setRadiusMeter(50.0);
+                        gedungB.setWifiBssid("70:3a:0e:aa:bb:dd");
+                        gedungRepository.save(gedungB);
+                }
 
                 // 2. Ensure Kamars exist
                 Kamar kamarA101 = kamarRepository.findAll().stream().findFirst().orElseGet(() -> {

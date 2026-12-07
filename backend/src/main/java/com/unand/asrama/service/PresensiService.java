@@ -4,9 +4,11 @@ import com.unand.asrama.dto.KoreksiPresensiRequest;
 import com.unand.asrama.dto.PresensiRequest;
 import com.unand.asrama.entity.AuditLog;
 import com.unand.asrama.entity.Gedung;
+import com.unand.asrama.entity.Izin;
 import com.unand.asrama.entity.Presensi;
 import com.unand.asrama.entity.User;
 import com.unand.asrama.repository.AuditLogRepository;
+import com.unand.asrama.repository.IzinRepository;
 import com.unand.asrama.repository.PresensiRepository;
 import com.unand.asrama.repository.UserRepository;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,6 +35,9 @@ public class PresensiService {
 
     @Autowired
     private AuditLogRepository auditLogRepository;
+
+    @Autowired(required = false)
+    private IzinRepository izinRepository;
 
     @Autowired
     private WatermarkService watermarkService;
@@ -91,27 +96,21 @@ public class PresensiService {
 
     @Transactional
     public Presensi submitPresensi(PresensiRequest request, String authenticatedEmail) {
-        // 1. Identify User dari sesi terautentikasi (JWT) / Database
-        User user = null;
-        if (authenticatedEmail != null && !authenticatedEmail.trim().isEmpty()) {
-            user = userRepository.findByEmail(authenticatedEmail.trim()).orElse(null);
+        // 1. Identify User EKSKLUSIF dari sesi terautentikasi (JWT)
+        if (authenticatedEmail == null || authenticatedEmail.trim().isEmpty()) {
+            throw new SecurityException("Autentikasi JWT diperlukan untuk melakukan presensi!");
         }
-        if (user == null && request.getNim() != null && !request.getNim().trim().isEmpty()) {
-            user = userRepository.findByNim(request.getNim().trim()).orElse(null);
-        }
-        if (user == null && request.getUserId() != null) {
-            user = userRepository.findById(request.getUserId()).orElse(null);
-        }
-        if (user == null) {
-            throw new RuntimeException("Penghuni tidak ditemukan di database!");
-        }
+        User user = userRepository.findByEmail(authenticatedEmail.trim())
+                .orElseThrow(() -> new RuntimeException("Penghuni tidak ditemukan di database!"));
 
-        // Keamanan anti-spoofing: jika user terautentikasi lewat JWT, cegah request memakai NIM pengguna lain
-        if (authenticatedEmail != null && !authenticatedEmail.trim().isEmpty() &&
-                request.getNim() != null && !request.getNim().trim().isEmpty()) {
-            if (!user.getNim().equalsIgnoreCase(request.getNim().trim())) {
+        // Keamanan anti-spoofing: cegah request memakai NIM atau userId pengguna lain
+        if (request.getNim() != null && !request.getNim().trim().isEmpty()) {
+            if (user.getNim() == null || !user.getNim().equalsIgnoreCase(request.getNim().trim())) {
                 throw new SecurityException("Pelanggaran Keamanan: Anda tidak diizinkan melakukan presensi menggunakan akun penghuni lain!");
             }
+        }
+        if (request.getUserId() != null && !user.getId().equals(request.getUserId())) {
+            throw new SecurityException("Pelanggaran Keamanan: Anda tidak diizinkan melakukan presensi menggunakan akun penghuni lain!");
         }
 
         if (Boolean.FALSE.equals(user.getIsActive())) {
@@ -279,26 +278,68 @@ public class PresensiService {
     }
 
     public List<Presensi> getPresensiUser(Integer userId) {
-        return presensiRepository.findByUserIdOrderByWaktuAbsenDesc(userId);
+        return enrichWithBuktiIzin(presensiRepository.findByUserIdOrderByWaktuAbsenDesc(userId));
     }
 
     public List<Presensi> getAllPresensi() {
-        return presensiRepository.findAll();
+        return enrichWithBuktiIzin(presensiRepository.findAllByOrderByWaktuAbsenDesc());
     }
 
     public List<Presensi> getPresensiByDate(LocalDate date) {
-        return presensiRepository.findByTanggalOrderByWaktuAbsenDesc(date);
+        return enrichWithBuktiIzin(presensiRepository.findByTanggalOrderByWaktuAbsenDesc(date));
     }
 
     public List<Presensi> getPresensiByDateRange(LocalDate start, LocalDate end) {
-        return presensiRepository.findByTanggalBetweenOrderByWaktuAbsenDesc(start, end);
+        return enrichWithBuktiIzin(presensiRepository.findByTanggalBetweenOrderByWaktuAbsenDesc(start, end));
     }
 
     public List<Presensi> getPresensiFasilBinaan(Integer fasilId, LocalDate tanggal) {
-        if (tanggal != null) {
-            return presensiRepository.findByUserFasilIdAndTanggalOrderByWaktuAbsenDesc(fasilId, tanggal);
+        List<Presensi> list = (tanggal != null)
+                ? presensiRepository.findByUserFasilIdAndTanggalOrderByWaktuAbsenDesc(fasilId, tanggal)
+                : presensiRepository.findByUserFasilIdOrderByWaktuAbsenDesc(fasilId);
+        return enrichWithBuktiIzin(list);
+    }
+
+    private List<Presensi> enrichWithBuktiIzin(List<Presensi> list) {
+        if (list == null || list.isEmpty() || izinRepository == null) {
+            return list;
         }
-        return presensiRepository.findByUserFasilIdOrderByWaktuAbsenDesc(fasilId);
+        Map<String, Izin> cache = new HashMap<>();
+        for (Presensi p : list) {
+            if (p.getUser() == null || p.getUser().getId() == null || p.getTanggal() == null) {
+                continue;
+            }
+            if (p.getStatus() != Presensi.StatusPresensi.Izin && p.getStatus() != Presensi.StatusPresensi.Sakit) {
+                continue;
+            }
+            String key = p.getUser().getId() + "|" + p.getTanggal();
+            Izin matched;
+            if (cache.containsKey(key)) {
+                matched = cache.get(key);
+            } else {
+                List<Izin> approved = izinRepository.findByUserIdAndStatusAndTglMulaiLessThanEqualAndTglSelesaiGreaterThanEqual(
+                        p.getUser().getId(), Izin.StatusIzin.Disetujui, p.getTanggal(), p.getTanggal()
+                );
+                matched = null;
+                if (approved != null && !approved.isEmpty()) {
+                    matched = approved.stream()
+                            .filter(i -> i.getFileBukti() != null && !i.getFileBukti().isBlank())
+                            .max(Comparator.comparing(Izin::getId, Comparator.nullsLast(Comparator.naturalOrder())))
+                            .orElse(approved.stream()
+                                    .max(Comparator.comparing(Izin::getId, Comparator.nullsLast(Comparator.naturalOrder())))
+                                    .orElse(null));
+                }
+                cache.put(key, matched);
+            }
+            if (matched != null) {
+                p.setIzinId(matched.getId());
+                p.setIzinKategori(matched.getKategori() != null ? matched.getKategori().name() : null);
+                if (matched.getFileBukti() != null && !matched.getFileBukti().isBlank()) {
+                    p.setBuktiIzinUrl(matched.getFileBukti());
+                }
+            }
+        }
+        return list;
     }
 
     public Map<String, Object> getStatusPresensiHariIni(Integer userId) {
@@ -359,8 +400,10 @@ public class PresensiService {
         User user = null;
         if (authenticatedEmail != null && !authenticatedEmail.trim().isEmpty()) {
             user = userRepository.findByEmail(authenticatedEmail.trim()).orElse(null);
-        }
-        if (user == null && userId != null) {
+            if (user != null && userId != null && !user.getId().equals(userId)) {
+                throw new SecurityException("Pelanggaran Keamanan: Anda tidak diizinkan memvalidasi lokasi atas nama penghuni lain!");
+            }
+        } else if (userId != null) {
             user = userRepository.findById(userId).orElse(null);
         }
         if (user == null) {
@@ -410,6 +453,86 @@ public class PresensiService {
             resp.put("message", "Lokasi Anda valid. Silakan lanjutkan presensi.");
         }
         return resp;
+    }
+
+    public void assertCanAccessUserData(Integer targetUserId, Integer authUserId, String authRole) {
+        if (authUserId == null || authRole == null) {
+            throw new SecurityException("Autentikasi diperlukan.");
+        }
+        if ("Admin".equalsIgnoreCase(authRole)) {
+            return;
+        }
+        if ("Penghuni".equalsIgnoreCase(authRole)) {
+            if (!authUserId.equals(targetUserId)) {
+                throw new SecurityException("Akses ditolak: Anda hanya dapat mengakses data presensi milik Anda sendiri.");
+            }
+            return;
+        }
+        if ("Fasil".equalsIgnoreCase(authRole)) {
+            User target = userRepository.findById(targetUserId)
+                    .orElseThrow(() -> new RuntimeException("Pengguna tidak ditemukan!"));
+            if (target.getFasil() == null || !authUserId.equals(target.getFasil().getId())) {
+                throw new SecurityException("Akses ditolak: Penghuni tersebut bukan merupakan binaan Anda.");
+            }
+            return;
+        }
+        throw new SecurityException("Akses ditolak.");
+    }
+
+    @Transactional
+    public Presensi koreksiPresensiSecured(Integer presensiId, KoreksiPresensiRequest request,
+                                           Integer actorId, String actorRole, String actorNama, String ipAddress) {
+        if (actorId == null || actorRole == null) {
+            throw new SecurityException("Autentikasi diperlukan untuk melakukan koreksi presensi.");
+        }
+        Presensi presensi = presensiRepository.findById(presensiId)
+                .orElseThrow(() -> new RuntimeException("Data presensi ID " + presensiId + " tidak ditemukan!"));
+
+        if ("Fasil".equalsIgnoreCase(actorRole)) {
+            User pemilik = presensi.getUser();
+            if (pemilik == null || pemilik.getFasil() == null || !actorId.equals(pemilik.getFasil().getId())) {
+                throw new SecurityException("Akses ditolak: Anda hanya dapat mengoreksi presensi penghuni binaan Anda!");
+            }
+        } else if (!"Admin".equalsIgnoreCase(actorRole)) {
+            throw new SecurityException("Akses ditolak: Hanya Fasilitator atau Admin yang dapat mengoreksi presensi.");
+        }
+
+        User actor = userRepository.findById(actorId).orElse(null);
+        String authoritativeActorNama = (actor != null && actor.getNama() != null && !actor.getNama().isBlank())
+                ? actor.getNama()
+                : (actorNama != null && !actorNama.isBlank() ? actorNama : "Fasilitator");
+
+        String normalizedIp = (ipAddress == null || ipAddress.isBlank() || "0:0:0:0:0:0:0:1".equals(ipAddress) || "::1".equals(ipAddress))
+                ? "127.0.0.1"
+                : ipAddress.trim();
+
+        return koreksiPresensi(presensiId, request, actorId, authoritativeActorNama, normalizedIp);
+    }
+
+    public List<AuditLog> getAuditLogsForPresensiSecured(Integer presensiId, Integer authUserId, String authRole) {
+        if ("Admin".equalsIgnoreCase(authRole)) {
+            return auditLogRepository.findByPresensiIdOrderByTimestampDesc(presensiId);
+        }
+        if ("Fasil".equalsIgnoreCase(authRole)) {
+            Presensi presensi = presensiRepository.findById(presensiId)
+                    .orElseThrow(() -> new RuntimeException("Data presensi ID " + presensiId + " tidak ditemukan!"));
+            if (presensi.getUser() == null || presensi.getUser().getFasil() == null
+                    || !authUserId.equals(presensi.getUser().getFasil().getId())) {
+                throw new SecurityException("Akses ditolak: Anda hanya dapat melihat audit log penghuni binaan Anda!");
+            }
+            return auditLogRepository.findByPresensiIdOrderByTimestampDesc(presensiId);
+        }
+        throw new SecurityException("Akses ditolak: Anda tidak berwenang mengakses Audit Log.");
+    }
+
+    public List<AuditLog> getAllAuditLogsForRole(Integer authUserId, String authRole) {
+        if ("Admin".equalsIgnoreCase(authRole)) {
+            return auditLogRepository.findAllByOrderByTimestampDesc();
+        }
+        if ("Fasil".equalsIgnoreCase(authRole)) {
+            return auditLogRepository.findByPresensiUserFasilIdOrderByTimestampDesc(authUserId);
+        }
+        throw new SecurityException("Akses ditolak: Anda tidak berwenang mengakses Audit Log.");
     }
 
     public List<AuditLog> getAuditLogsForPresensi(Integer presensiId) {

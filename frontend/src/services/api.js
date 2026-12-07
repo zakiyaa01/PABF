@@ -53,10 +53,40 @@ export const authService = {
   },
   logout: async () => {
     try {
-      await api.post('/auth/logout');
+      const saved = localStorage.getItem('asrama_user');
+      const parsed = saved ? JSON.parse(saved) : null;
+      await api.post('/auth/logout', {
+        refreshToken: parsed?.refreshToken || null,
+      });
+    } catch {
+      // Tetap lanjutkan pembersihan sesi lokal meski request logout gagal
     } finally {
       localStorage.removeItem('asrama_user');
     }
+  },
+  getMe: async () => {
+    const response = await api.get('/auth/me');
+    return response.data;
+  },
+  updateProfile: async (payload) => {
+    const response = await api.put('/auth/profile', payload);
+    return response.data;
+  },
+  changePassword: async (oldPassword, newPassword) => {
+    const response = await api.post('/auth/change-password', { oldPassword, newPassword });
+    return response.data;
+  },
+  forgotPassword: async (email) => {
+    const response = await api.post('/auth/forgot-password', { email });
+    return response.data;
+  },
+  resetPassword: async (token, newPassword) => {
+    const response = await api.post('/auth/reset-password', { token, newPassword });
+    return response.data;
+  },
+  getMyAlokasi: async () => {
+    const response = await api.get('/auth/my-alokasi');
+    return response.data;
   },
 };
 
@@ -87,11 +117,8 @@ export const presensiService = {
     const response = await api.get(url);
     return response.data;
   },
-  koreksiPresensi: async (id, statusBaru, alasan, fasilId, fasilNama) => {
-    const response = await api.patch(
-      `/presensi/${id}/koreksi?fasilId=${fasilId}&fasilNama=${encodeURIComponent(fasilNama)}`,
-      { statusBaru, alasan }
-    );
+  koreksiPresensi: async (id, statusBaru, alasan) => {
+    const response = await api.patch(`/presensi/${id}/koreksi`, { statusBaru, alasan });
     return response.data;
   },
   getAuditLogs: async (presensiId) => {
@@ -108,6 +135,21 @@ export const presensiService = {
     if (start) params.push(`start=${start}`);
     if (end) params.push(`end=${end}`);
     return params.length > 0 ? `${url}?${params.join('&')}` : url;
+  },
+  downloadPresensiExcel: async (start, end) => {
+    const params = [];
+    if (start) params.push(`start=${start}`);
+    if (end) params.push(`end=${end}`);
+    const url = params.length > 0 ? `/presensi/export/excel?${params.join('&')}` : '/presensi/export/excel';
+    const response = await api.get(url, { responseType: 'blob' });
+    const blobUrl = window.URL.createObjectURL(new Blob([response.data]));
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.setAttribute('download', 'Rekap_Presensi_Asrama_UNAND.xlsx');
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(blobUrl);
   },
 };
 
@@ -129,8 +171,8 @@ export const izinService = {
     const response = await api.get('/izin');
     return response.data;
   },
-  reviewIzin: async (id, status, catatanFasil, fasilId) => {
-    const response = await api.patch(`/izin/${id}/keputusan?fasilId=${fasilId}`, {
+  reviewIzin: async (id, status, catatanFasil) => {
+    const response = await api.patch(`/izin/${id}/keputusan`, {
       status,
       catatanFasil,
     });
@@ -160,8 +202,40 @@ export const adminService = {
     const response = await api.post(`/admin/users/${id}/reset-password`, { newPassword });
     return response.data;
   },
-  assignFasilToLorong: async (fasilId, lorong) => {
-    const response = await api.post('/admin/fasil/assign-lorong', { fasilId, lorong });
+  bindDevice: async (id, deviceId) => {
+    const response = await api.post(`/admin/users/${id}/bind-device`, { deviceId });
+    return response.data;
+  },
+  unbindDevice: async (id) => {
+    const response = await api.post(`/admin/users/${id}/unbind-device`);
+    return response.data;
+  },
+  getAllFasilAlokasi: async () => {
+    const response = await api.get('/admin/fasil/alokasi');
+    return response.data;
+  },
+  getFasilAlokasiReconciliation: async () => {
+    const response = await api.get('/admin/fasil/alokasi/rekonsiliasi');
+    return response.data;
+  },
+  assignFasilToLorong: async (fasilId, gedungId, lorong, confirmReconcile = false) => {
+    const response = await api.post('/admin/fasil/alokasi', {
+      fasilId: Number(fasilId),
+      gedungId: Number(gedungId),
+      lorong,
+      confirmReconcile,
+    });
+    return response.data;
+  },
+  updateFasilAlokasi: async (id, fasilId, confirmReconcile = false) => {
+    const response = await api.put(`/admin/fasil/alokasi/${id}`, {
+      fasilId: Number(fasilId),
+      confirmReconcile,
+    });
+    return response.data;
+  },
+  deleteFasilAlokasi: async (id) => {
+    const response = await api.delete(`/admin/fasil/alokasi/${id}`);
     return response.data;
   },
   getAnalytics: async () => {
@@ -169,6 +243,17 @@ export const adminService = {
     return response.data;
   },
   exportPenghuniExcelUrl: () => `${API_BASE_URL}/admin/penghuni/export-excel`,
+  downloadPenghuniExcel: async () => {
+    const response = await api.get('/admin/penghuni/export-excel', { responseType: 'blob' });
+    const blobUrl = window.URL.createObjectURL(new Blob([response.data]));
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.setAttribute('download', 'Master_Penghuni_Asrama_UNAND.xlsx');
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(blobUrl);
+  },
   importPenghuniExcel: async (file) => {
     const formData = new FormData();
     formData.append('file', file);
@@ -185,6 +270,14 @@ export const adminService = {
     const response = await api.post('/admin/gedung', data);
     return response.data;
   },
+  updateGedung: async (id, data) => {
+    const response = await api.put(`/admin/gedung/${id}`, data);
+    return response.data;
+  },
+  deleteGedung: async (id) => {
+    const response = await api.delete(`/admin/gedung/${id}`);
+    return response.data;
+  },
   getAllKamar: async () => {
     const response = await api.get('/admin/kamar');
     return response.data;
@@ -192,6 +285,32 @@ export const adminService = {
   createKamar: async (data) => {
     const response = await api.post('/admin/kamar', data);
     return response.data;
+  },
+  updateKamar: async (id, data) => {
+    const response = await api.put(`/admin/kamar/${id}`, data);
+    return response.data;
+  },
+  deleteKamar: async (id) => {
+    const response = await api.delete(`/admin/kamar/${id}`);
+    return response.data;
+  },
+};
+
+export const fileService = {
+  fetchProtectedFile: async (filePath) => {
+    if (!filePath) return null;
+    const normalized = filePath.startsWith('http')
+      ? filePath
+      : `http://localhost:8080${filePath.startsWith('/') ? '' : '/'}${filePath}`;
+    const response = await api.get(normalized, { responseType: 'blob' });
+    const contentType = response.headers?.['content-type'] || response.data?.type || '';
+    const isPdf = contentType.toLowerCase().includes('pdf') || filePath.toLowerCase().endsWith('.pdf');
+    const url = window.URL.createObjectURL(response.data);
+    return { url, contentType, isPdf };
+  },
+  fetchProtectedFileUrl: async (filePath) => {
+    const result = await fileService.fetchProtectedFile(filePath);
+    return result ? result.url : null;
   },
 };
 

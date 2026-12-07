@@ -15,16 +15,16 @@ public class Gedung {
     private String nama;
 
     @Column(name = "latitude", precision = 10, scale = 8)
-    private BigDecimal latitude = new BigDecimal("-0.914231");
+    private BigDecimal latitude;
 
     @Column(name = "longitude", precision = 11, scale = 8)
-    private BigDecimal longitude = new BigDecimal("100.466012");
+    private BigDecimal longitude;
 
     @Column(name = "radius_meter")
     private Double radiusMeter = 50.0;
 
     @Column(name = "wifi_bssid", length = 50)
-    private String wifiBssid = "70:3a:0e:aa:bb:cc";
+    private String wifiBssid;
 
     public Gedung() {
     }

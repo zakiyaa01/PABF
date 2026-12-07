@@ -10,6 +10,7 @@ import java.util.Optional;
 
 @Repository
 public interface PresensiRepository extends JpaRepository<Presensi, Integer> {
+    List<Presensi> findAllByOrderByWaktuAbsenDesc();
     List<Presensi> findByUserIdOrderByWaktuAbsenDesc(Integer userId);
     List<Presensi> findByTanggalOrderByWaktuAbsenDesc(LocalDate tanggal);
     Optional<Presensi> findByUserIdAndTanggalAndJenisPresensi(Integer userId, LocalDate tanggal, Presensi.JenisPresensi jenisPresensi);
@@ -18,5 +19,7 @@ public interface PresensiRepository extends JpaRepository<Presensi, Integer> {
     List<Presensi> findByTanggalBetweenOrderByWaktuAbsenDesc(LocalDate startDate, LocalDate endDate);
     List<Presensi> findByUserFasilIdOrderByWaktuAbsenDesc(Integer fasilId);
     List<Presensi> findByUserFasilIdAndTanggalOrderByWaktuAbsenDesc(Integer fasilId, LocalDate tanggal);
+    List<Presensi> findByUserFasilIdAndTanggalBetweenOrderByWaktuAbsenDesc(Integer fasilId, LocalDate startDate, LocalDate endDate);
+    Optional<Presensi> findFirstByFotoWajahEndingWith(String filename);
     long countByTanggalAndStatus(LocalDate tanggal, Presensi.StatusPresensi status);
 }

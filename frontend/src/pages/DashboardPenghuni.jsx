@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { presensiService, izinService } from '../services/api';
+import { presensiService, izinService, fileService } from '../services/api';
 import {
   Sun, Moon, Clock, CheckCircle2, AlertCircle, Camera,
   MapPin, Wifi, ShieldAlert, FileText, Image as ImageIcon,
@@ -25,13 +25,10 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
   const [cameraStream, setCameraStream] = useState(null);
   const videoRef = useRef(null);
 
-  // Anti-Cheat & Geofencing Parameters
+  // Geofencing & GPS Parameters (Read-only hasil pembacaan GPS perangkat)
   const [latitude, setLatitude] = useState(null);
   const [longitude, setLongitude] = useState(null);
-  const [accuracyMeters, setAccuracyMeters] = useState(3.8);
-  const [isMockLocation, setIsMockLocation] = useState(false);
-  const [isEmulator, setIsEmulator] = useState(false);
-  const [wifiBssid, setWifiBssid] = useState('70:3a:0e:aa:bb:cc');
+  const [accuracyMeters, setAccuracyMeters] = useState(null);
   const [watermarkedPhotoPreview, setWatermarkedPhotoPreview] = useState(null);
   const [gpsStatus, setGpsStatus] = useState({ state: 'idle', message: '' });
 
@@ -52,6 +49,9 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
   const [alasan, setAlasan] = useState('');
   const [fileBuktiBase64, setFileBuktiBase64] = useState(null);
   const [previewBukti, setPreviewBukti] = useState(null);
+  const [buktiFileInfo, setBuktiFileInfo] = useState(null);
+  const [buktiError, setBuktiError] = useState('');
+  const [buktiInputKey, setBuktiInputKey] = useState(0);
   const [selectedBukti, setSelectedBukti] = useState(null);
 
   const handleTglMulaiChange = (newVal) => {
@@ -100,11 +100,20 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
         message: 'Koordinat gedung asrama belum tersedia. Silakan hubungi administrator.'
       };
     }
+    if (gpsStatus.state === 'loading') {
+      return {
+        valid: false,
+        type: 'info',
+        message: 'Sedang mendeteksi lokasi GPS perangkat Anda...'
+      };
+    }
     if (latitude == null || longitude == null || (parseFloat(latitude) === 0 && parseFloat(longitude) === 0)) {
       return {
         valid: false,
         type: 'warning',
-        message: 'Aktifkan GPS atau izinkan akses lokasi pada browser untuk melakukan presensi.'
+        message: gpsStatus.state === 'error' && gpsStatus.message
+          ? gpsStatus.message
+          : 'GPS tidak aktif. Aktifkan lokasi perangkat untuk melakukan presensi.'
       };
     }
     if (currentDistance != null && currentDistance > 50) {
@@ -127,25 +136,56 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
   // Deteksi GPS Asli dari Browser/Perangkat
   const requestRealGps = () => {
     if (!navigator.geolocation) {
-      setGpsStatus({ state: 'error', message: 'Browser Anda tidak mendukung fitur Geolocation.' });
+      setLatitude(null);
+      setLongitude(null);
+      setAccuracyMeters(null);
+      setGpsStatus({
+        state: 'error',
+        message: 'GPS tidak didukung oleh browser Anda. Gunakan browser yang mendukung akses lokasi.'
+      });
       return;
     }
+    setLatitude(null);
+    setLongitude(null);
+    setAccuracyMeters(null);
     setGpsStatus({ state: 'loading', message: 'Mendeteksi sinyal GPS perangkat...' });
+
+    const onSuccess = (pos) => {
+      setLatitude(pos.coords.latitude);
+      setLongitude(pos.coords.longitude);
+      setAccuracyMeters(pos.coords.accuracy || null);
+      setGpsStatus({ state: 'success', message: 'Koordinat GPS perangkat berhasil diperoleh.' });
+    };
+
+    const onFinalError = (err) => {
+      console.warn('Geolocation error:', err);
+      setLatitude(null);
+      setLongitude(null);
+      setAccuracyMeters(null);
+      let errorMsg = 'GPS tidak aktif. Aktifkan lokasi perangkat untuk melakukan presensi.';
+      if (err && err.code === 1) {
+        errorMsg = 'Izin akses lokasi ditolak oleh browser. Izinkan akses lokasi lalu klik Coba Lagi.';
+      } else if (err && err.code === 3) {
+        errorMsg = 'Gagal mendapatkan koordinat GPS (waktu habis). Pastikan lokasi perangkat aktif lalu klik Coba Lagi.';
+      }
+      setGpsStatus({ state: 'error', message: errorMsg });
+    };
+
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLatitude(pos.coords.latitude);
-        setLongitude(pos.coords.longitude);
-        setAccuracyMeters(pos.coords.accuracy || 3.0);
-        setGpsStatus({ state: 'success', message: 'Lokasi GPS fisik berhasil diperoleh.' });
-      },
+      onSuccess,
       (err) => {
-        console.warn('Geolocation error:', err);
-        setGpsStatus({
-          state: 'error',
-          message: 'Aktifkan GPS atau izinkan akses lokasi pada browser untuk melakukan presensi.'
-        });
+        // Fallback akurasi standar untuk laptop/PC jika mode high-accuracy timeout atau unavailable
+        if (err.code !== err.PERMISSION_DENIED) {
+          navigator.geolocation.getCurrentPosition(
+            onSuccess,
+            onFinalError,
+            { enableHighAccuracy: false, timeout: 8000, maximumAge: 0 }
+          );
+        } else {
+          onFinalError(err);
+        }
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
     );
   };
 
@@ -182,7 +222,14 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
     setLoading(true);
     try {
       const presRes = await presensiService.getUserPresensi(user.id);
-      if (presRes.success) setPresensiList(presRes.data);
+      if (presRes.success) {
+        const sortedPres = [...presRes.data].sort((a, b) => {
+          const tA = a.waktuAbsen ? new Date(a.waktuAbsen.replace(' ', 'T')).getTime() : 0;
+          const tB = b.waktuAbsen ? new Date(b.waktuAbsen.replace(' ', 'T')).getTime() : 0;
+          return tB - tA;
+        });
+        setPresensiList(sortedPres);
+      }
 
       const izinRes = await izinService.getUserIzin(user.id);
       if (izinRes.success) setIzinList(izinRes.data);
@@ -190,10 +237,6 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
       const statusRes = await presensiService.getStatusHariIni(user.id);
       if (statusRes.success) {
         setStatusHariIni(statusRes.data);
-        if (statusRes.data?.gedung?.latitude != null && latitude == null) {
-          setLatitude(parseFloat(statusRes.data.gedung.latitude));
-          setLongitude(parseFloat(statusRes.data.gedung.longitude));
-        }
       }
     } catch (err) {
       console.error(err);
@@ -206,6 +249,33 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
     fetchData();
   }, [user]);
 
+  const handleOpenProtectedFile = async (filePath, setter, asFileObj = false) => {
+    try {
+      const fileData = await fileService.fetchProtectedFile(filePath);
+      if (fileData) {
+        setter(asFileObj ? fileData : fileData.url);
+      }
+    } catch (err) {
+      alert(err.response?.status === 403
+        ? 'Anda tidak memiliki hak akses untuk melihat berkas ini.'
+        : 'Berkas tidak ditemukan atau gagal dimuat.');
+    }
+  };
+
+  const closeSelectedBukti = () => {
+    if (selectedBukti?.url) {
+      window.URL.revokeObjectURL(selectedBukti.url);
+    }
+    setSelectedBukti(null);
+  };
+
+  const closeWatermarkedPhoto = () => {
+    if (watermarkedPhotoPreview) {
+      window.URL.revokeObjectURL(watermarkedPhotoPreview);
+    }
+    setWatermarkedPhotoPreview(null);
+  };
+
   // Start Camera
   const openCamera = (jenis) => {
     setActiveJenis(jenis);
@@ -213,12 +283,8 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
     setShowCameraModal(true);
     setMessage({ type: '', text: '' });
 
-    if (latitude == null || longitude == null) {
-      if (buildingLat != null && buildingLon != null) {
-        setLatitude(buildingLat);
-        setLongitude(buildingLon);
-      }
-    }
+    setLatitude(null);
+    setLongitude(null);
     requestRealGps();
 
     if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
@@ -299,15 +365,14 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
     setMessage({ type: '', text: '' });
 
     const payload = {
-      nim: user.nim || '2211521001',
+      nim: user.nim,
       jenisPresensi: activeJenis,
       latitude: parseFloat(latitude),
       longitude: parseFloat(longitude),
-      accuracyMeters: parseFloat(accuracyMeters || 3.0),
-      isMockLocation,
-      isEmulator,
-      wifiBssid,
-      deviceDeviceId: user.deviceId || 'ANDROID_ID_A1B2C3D4',
+      accuracyMeters: accuracyMeters != null ? parseFloat(accuracyMeters) : null,
+      isMockLocation: false,
+      isEmulator: false,
+      deviceDeviceId: user.deviceId || null,
       deviceTimestamp: new Date().toISOString(),
       photoBase64: capturedPhoto,
       keterangan: `Presensi ${activeJenis} via Web & Watermarking Geotag`,
@@ -330,17 +395,78 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
     }
   };
 
-  // Client-Side Image Compression for Izin Document
-  const handleProofImageChange = (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
+  // Validasi & Pembacaan File Bukti Izin (Wajib JPG, JPEG, PNG, PDF, maks 5 MB)
+  const MAX_BUKTI_BYTES = 5 * 1024 * 1024;
+  const ALLOWED_BUKTI_MIMES = ['image/jpeg', 'image/jpg', 'image/png', 'application/pdf'];
+  const ALLOWED_BUKTI_EXTS = ['.jpg', '.jpeg', '.png', '.pdf'];
 
+  const handleProofImageChange = (e) => {
+    const file = e.target.files?.[0];
+    setBuktiError('');
+
+    if (!file) {
+      setFileBuktiBase64(null);
+      setPreviewBukti(null);
+      setBuktiFileInfo(null);
+      return;
+    }
+
+    if (file.size === 0) {
+      setBuktiError('File bukti izin tidak boleh kosong.');
+      setFileBuktiBase64(null);
+      setPreviewBukti(null);
+      setBuktiFileInfo(null);
+      setBuktiInputKey((k) => k + 1);
+      return;
+    }
+
+    const lowerName = file.name.toLowerCase();
+    const hasAllowedExt = ALLOWED_BUKTI_EXTS.some((ext) => lowerName.endsWith(ext));
+    const hasAllowedMime = file.type ? ALLOWED_BUKTI_MIMES.includes(file.type.toLowerCase()) : hasAllowedExt;
+
+    if (!hasAllowedExt || !hasAllowedMime) {
+      setBuktiError('Format file tidak valid! Hanya file JPG, JPEG, PNG, atau PDF yang diperbolehkan.');
+      setFileBuktiBase64(null);
+      setPreviewBukti(null);
+      setBuktiFileInfo(null);
+      setBuktiInputKey((k) => k + 1);
+      return;
+    }
+
+    if (file.size > MAX_BUKTI_BYTES) {
+      setBuktiError('Ukuran file bukti izin melebihi batas maksimal 5 MB.');
+      setFileBuktiBase64(null);
+      setPreviewBukti(null);
+      setBuktiFileInfo(null);
+      setBuktiInputKey((k) => k + 1);
+      return;
+    }
+
+    const isPdf = file.type.toLowerCase() === 'application/pdf' || lowerName.endsWith('.pdf');
     const reader = new FileReader();
+
+    if (isPdf) {
+      reader.onload = (event) => {
+        const result = event.target?.result;
+        if (typeof result === 'string' && result.startsWith('data:application/pdf')) {
+          setFileBuktiBase64(result);
+          setPreviewBukti(null);
+          setBuktiFileInfo({ name: file.name, size: file.size, isPdf: true });
+        } else {
+          setBuktiError('Gagal membaca berkas PDF. Pastikan file PDF valid.');
+          setFileBuktiBase64(null);
+          setBuktiFileInfo(null);
+        }
+      };
+      reader.readAsDataURL(file);
+      return;
+    }
+
     reader.onload = (event) => {
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        const maxDimension = 1080;
+        const maxDimension = 1280;
         let width = img.width;
         let height = img.height;
 
@@ -359,9 +485,29 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, width, height);
 
-        const compressed = canvas.toDataURL('image/jpeg', 0.75);
-        setFileBuktiBase64(compressed);
-        setPreviewBukti(compressed);
+        const targetMime = file.type.toLowerCase() === 'image/png' ? 'image/png' : 'image/jpeg';
+        const compressed = targetMime === 'image/png'
+          ? canvas.toDataURL('image/png')
+          : canvas.toDataURL('image/jpeg', 0.8);
+
+        // Pastikan hasil base64 tidak melebihi batas 5 MB
+        const approxBytes = Math.ceil(((compressed.split(',')[1] || '').length * 3) / 4);
+        if (approxBytes > MAX_BUKTI_BYTES) {
+          const fallbackJpeg = canvas.toDataURL('image/jpeg', 0.72);
+          setFileBuktiBase64(fallbackJpeg);
+          setPreviewBukti(fallbackJpeg);
+        } else {
+          setFileBuktiBase64(compressed);
+          setPreviewBukti(compressed);
+        }
+        setBuktiFileInfo({ name: file.name, size: file.size, isPdf: false });
+      };
+      img.onerror = () => {
+        setBuktiError('File gambar tidak valid atau rusak. Gunakan berkas JPG, JPEG, atau PNG asli.');
+        setFileBuktiBase64(null);
+        setPreviewBukti(null);
+        setBuktiFileInfo(null);
+        setBuktiInputKey((k) => k + 1);
       };
       img.src = event.target.result;
     };
@@ -377,6 +523,12 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
     }
     if (tglSelesai < tglMulai) {
       alert('Tanggal selesai tidak boleh sebelum tanggal mulai!');
+      return;
+    }
+    if (!fileBuktiBase64) {
+      const errMsg = 'Bukti dokumen izin wajib diunggah (format JPG, JPEG, PNG, atau PDF, maksimal 5 MB)!';
+      setBuktiError(errMsg);
+      alert(errMsg);
       return;
     }
 
@@ -403,6 +555,9 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
         setAlasan('');
         setFileBuktiBase64(null);
         setPreviewBukti(null);
+        setBuktiFileInfo(null);
+        setBuktiError('');
+        setBuktiInputKey((k) => k + 1);
         fetchData();
       }
     } catch (err) {
@@ -680,7 +835,7 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                     <tr key={p.id}>
                       <td>{idx + 1}</td>
                       <td><strong>{p.tanggal}</strong></td>
-                      <td>{new Date(p.waktuAbsen).toLocaleTimeString('id-ID')} WIB</td>
+                      <td>{p.waktuAbsen ? `${new Date(p.waktuAbsen.replace(' ', 'T')).toLocaleTimeString('id-ID')} WIB` : '-'}</td>
                       <td>
                         <span className="badge-role" style={{ background: '#f1f5f9', color: '#334155' }}>{p.jenisPresensi}</span>
                       </td>
@@ -695,10 +850,7 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                       <td>
                         {p.fotoWajah ? (
                           <button
-                            onClick={() => {
-                              const url = p.fotoWajah.startsWith('http') ? p.fotoWajah : `http://localhost:8080${p.fotoWajah.startsWith('/') ? '' : '/'}${p.fotoWajah}`;
-                              setWatermarkedPhotoPreview(url);
-                            }}
+                            onClick={() => handleOpenProtectedFile(p.fotoWajah, setWatermarkedPhotoPreview)}
                             className="btn btn-secondary"
                             style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '4px' }}
                           >
@@ -909,7 +1061,7 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                     <th>Sesi</th>
                     <th>Status</th>
                     <th>Koordinat & Jarak</th>
-                    <th>Foto Watermark</th>
+                    <th>Bukti Foto / Izin</th>
                     <th>Keterangan</th>
                   </tr>
                 </thead>
@@ -925,7 +1077,7 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                       <tr key={p.id}>
                         <td>{idx + 1}</td>
                         <td><strong>{p.tanggal}</strong></td>
-                        <td>{new Date(p.waktuAbsen).toLocaleTimeString('id-ID')} WIB</td>
+                        <td>{p.waktuAbsen ? `${new Date(p.waktuAbsen.replace(' ', 'T')).toLocaleTimeString('id-ID')} WIB` : '-'}</td>
                         <td>
                           <span className="badge-role" style={{ background: '#f1f5f9', color: '#334155' }}>
                             {p.jenisPresensi}
@@ -933,8 +1085,8 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                         </td>
                         <td>
                           <span className="badge-role" style={{
-                            backgroundColor: p.status === 'Hadir' ? '#ecfdf5' : p.status === 'Terlambat' ? '#fef3c7' : '#fee2e2',
-                            color: p.status === 'Hadir' ? '#047857' : p.status === 'Terlambat' ? '#b45309' : '#b91c1c'
+                            backgroundColor: p.status === 'Hadir' ? '#ecfdf5' : p.status === 'Terlambat' ? '#fef3c7' : p.status === 'Izin' ? '#e0e7ff' : '#fee2e2',
+                            color: p.status === 'Hadir' ? '#047857' : p.status === 'Terlambat' ? '#b45309' : p.status === 'Izin' ? '#4338ca' : '#b91c1c'
                           }}>
                             {p.status}
                           </span>
@@ -949,20 +1101,29 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                           ) : '-'}
                         </td>
                         <td>
-                          {p.fotoWajah ? (
-                            <button
-                              onClick={() => {
-                                const url = p.fotoWajah.startsWith('http') ? p.fotoWajah : `http://localhost:8080${p.fotoWajah.startsWith('/') ? '' : '/'}${p.fotoWajah}`;
-                                setWatermarkedPhotoPreview(url);
-                              }}
-                              className="btn btn-secondary"
-                              style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '4px' }}
-                            >
-                              <Eye size={12} /> Lihat Foto
-                            </button>
-                          ) : (
-                            <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>-</span>
-                          )}
+                          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                            {p.fotoWajah && (
+                              <button
+                                onClick={() => handleOpenProtectedFile(p.fotoWajah, setWatermarkedPhotoPreview)}
+                                className="btn btn-secondary"
+                                style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                              >
+                                <Eye size={12} /> Lihat Foto
+                              </button>
+                            )}
+                            {p.buktiIzinUrl && (
+                              <button
+                                onClick={() => handleOpenProtectedFile(p.buktiIzinUrl, setSelectedBukti, true)}
+                                className="btn btn-secondary"
+                                style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem', display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#eef2ff', color: '#3730a3', borderColor: '#c7d2fe' }}
+                              >
+                                <FileText size={12} /> Bukti Izin
+                              </button>
+                            )}
+                            {!p.fotoWajah && !p.buktiIzinUrl && (
+                              <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>-</span>
+                            )}
+                          </div>
                         </td>
                         <td style={{ fontSize: '0.8rem' }}>{p.keterangan || '-'}</td>
                       </tr>
@@ -1051,23 +1212,36 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
 
               <div style={{ marginBottom: '1.25rem' }}>
                 <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: '0.35rem' }}>
-                  Unggah Bukti Dokumen (Foto Surat Sakit / Surat Dispensasi)
+                  * Unggah Bukti Dokumen <span style={{ color: '#dc2626' }}>(Wajib — JPG, JPEG, PNG, atau PDF, maks. 5 MB)</span>
                 </label>
                 <input
+                  key={`tab-bukti-${buktiInputKey}`}
                   type="file"
-                  accept="image/png, image/jpeg"
+                  accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
                   onChange={handleProofImageChange}
+                  required
                   style={{ width: '100%', fontSize: '0.85rem' }}
                 />
-                {previewBukti && (
-                  <div style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                    <img
-                      src={previewBukti}
-                      alt="Preview Bukti"
-                      style={{ maxHeight: '100px', borderRadius: '8px', border: '1px solid #cbd5e1' }}
-                    />
+                {buktiError && (
+                  <div style={{ marginTop: '0.5rem', padding: '0.5rem 0.75rem', borderRadius: '8px', background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', fontSize: '0.8rem', fontWeight: 600 }}>
+                    ⚠️ {buktiError}
+                  </div>
+                )}
+                {buktiFileInfo && !buktiError && (
+                  <div style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+                    {buktiFileInfo.isPdf ? (
+                      <div style={{ padding: '0.5rem 0.85rem', borderRadius: '8px', background: '#eef2ff', border: '1px solid #c7d2fe', color: '#3730a3', fontSize: '0.8rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <FileText size={16} /> {buktiFileInfo.name} ({(buktiFileInfo.size / 1024).toFixed(1)} KB)
+                      </div>
+                    ) : previewBukti ? (
+                      <img
+                        src={previewBukti}
+                        alt="Preview Bukti"
+                        style={{ maxHeight: '100px', borderRadius: '8px', border: '1px solid #cbd5e1' }}
+                      />
+                    ) : null}
                     <span style={{ fontSize: '0.75rem', color: '#059669', fontWeight: 600 }}>
-                      ✓ Bukti dokumen terunggah & siap dikirim
+                      ✓ Bukti dokumen valid & siap dikirim
                     </span>
                   </div>
                 )}
@@ -1130,10 +1304,7 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                       <td>
                         {item.fileBukti ? (
                           <button
-                            onClick={() => {
-                              const url = item.fileBukti.startsWith('http') ? item.fileBukti : `http://localhost:8080${item.fileBukti.startsWith('/') ? '' : '/'}${item.fileBukti}`;
-                              setSelectedBukti(url);
-                            }}
+                            onClick={() => handleOpenProtectedFile(item.fileBukti, setSelectedBukti, true)}
                             className="btn btn-secondary"
                             style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '4px' }}
                           >
@@ -1152,7 +1323,12 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                         </span>
                       </td>
                       <td style={{ fontSize: '0.8rem', color: '#475569' }}>
-                        {item.catatanFasil || '-'}
+                        <div>{item.catatanFasil || '-'}</div>
+                        {item.fasil?.nama && (
+                          <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '2px' }}>
+                            Verifikator: <strong>{item.fasil.nama}</strong>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -1287,8 +1463,8 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                 marginTop: '1rem',
                 padding: '0.85rem 1rem',
                 borderRadius: '10px',
-                background: locValidation.valid ? '#ecfdf5' : locValidation.type === 'warning' ? '#fefce8' : '#fef2f2',
-                border: `1px solid ${locValidation.valid ? '#a7f3d0' : locValidation.type === 'warning' ? '#fde047' : '#fecaca'}`,
+                background: locValidation.valid ? '#ecfdf5' : locValidation.type === 'info' ? '#eff6ff' : locValidation.type === 'warning' ? '#fefce8' : '#fef2f2',
+                border: `1px solid ${locValidation.valid ? '#a7f3d0' : locValidation.type === 'info' ? '#bfdbfe' : locValidation.type === 'warning' ? '#fde047' : '#fecaca'}`,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
@@ -1296,10 +1472,10 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                 gap: '0.5rem',
                 fontSize: '0.8rem'
               }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <MapPin size={18} color={locValidation.valid ? '#059669' : locValidation.type === 'warning' ? '#d97706' : '#dc2626'} />
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flex: 1 }}>
+                  <MapPin size={18} color={locValidation.valid ? '#059669' : locValidation.type === 'info' ? '#2563eb' : locValidation.type === 'warning' ? '#d97706' : '#dc2626'} />
                   <div>
-                    <div style={{ fontWeight: 700, color: locValidation.valid ? '#065f46' : locValidation.type === 'warning' ? '#854d0e' : '#991b1b' }}>
+                    <div style={{ fontWeight: 700, color: locValidation.valid ? '#065f46' : locValidation.type === 'info' ? '#1e40af' : locValidation.type === 'warning' ? '#854d0e' : '#991b1b' }}>
                       {locValidation.message}
                     </div>
                     <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
@@ -1323,9 +1499,9 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
                 )}
               </div>
 
-              {/* Demo Anti-Cheat Controls Accordion */}
+              {/* Informasi Pembacaan GPS Perangkat (Read-Only) */}
               <div style={{
-                marginTop: '1rem',
+                marginTop: '0.85rem',
                 padding: '0.85rem',
                 background: '#f8fafc',
                 borderRadius: '10px',
@@ -1334,85 +1510,41 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
               }}>
                 <div style={{ fontWeight: 700, color: '#334155', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
                   <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <ShieldAlert size={14} color="#2563eb" /> Pengujian Geofencing & Anti-Kecurangan (Testing Controls):
+                    <MapPin size={14} color="#2563eb" /> Informasi Lokasi GPS Perangkat (Otomatis & Terkunci)
                   </span>
-                  <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      onClick={requestRealGps}
-                      className="btn btn-secondary"
-                      style={{ padding: '2px 8px', fontSize: '0.7rem' }}
-                    >
-                      📍 GPS Asli
-                    </button>
-                    {buildingLat != null && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLatitude(buildingLat);
-                          setLongitude(buildingLon);
-                        }}
-                        className="btn btn-secondary"
-                        style={{ padding: '2px 8px', fontSize: '0.7rem', color: '#059669', borderColor: '#a7f3d0' }}
-                      >
-                        🏢 Gedung Saya (0m)
-                      </button>
-                    )}
-                    {buildingLat != null && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          // Geser ~51 meter (+0.00046 derajat lat)
-                          setLatitude(parseFloat((buildingLat + 0.00046).toFixed(6)));
-                          setLongitude(buildingLon);
-                        }}
-                        className="btn btn-secondary"
-                        style={{ padding: '2px 8px', fontSize: '0.7rem', color: '#dc2626', borderColor: '#fecaca' }}
-                      >
-                        🚶 Luar Radius (51m)
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        // Jika saat ini dekat Gedung A, alihkan ke Gedung B, begitu sebaliknya
-                        if (buildingLat && Math.abs(buildingLat - (-0.914231)) < 0.0001) {
-                          setLatitude(-0.914800);
-                          setLongitude(100.466500);
-                        } else {
-                          setLatitude(-0.914231);
-                          setLongitude(100.466012);
-                        }
-                      }}
-                      className="btn btn-secondary"
-                      style={{ padding: '2px 8px', fontSize: '0.7rem' }}
-                    >
-                      🏙️ Gedung Lain
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={requestRealGps}
+                    disabled={gpsStatus.state === 'loading'}
+                    className="btn btn-secondary"
+                    style={{ padding: '4px 10px', fontSize: '0.72rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                  >
+                    <RefreshCw size={12} /> {gpsStatus.state === 'loading' ? 'Mendeteksi...' : 'Coba Lagi Deteksi GPS'}
+                  </button>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.75rem' }}>
-                  <div>
-                    <label style={{ display: 'block', marginBottom: '2px' }}>Latitude GPS:</label>
-                    <input type="number" step="0.000001" value={latitude ?? ''} onChange={(e) => setLatitude(e.target.value ? parseFloat(e.target.value) : null)} style={{ width: '100%', padding: '4px', fontSize: '0.75rem' }} />
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.6rem' }}>
+                  <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '0.45rem 0.6rem' }}>
+                    <div style={{ fontSize: '0.68rem', color: '#64748b' }}>Latitude</div>
+                    <div style={{ fontFamily: 'monospace', fontWeight: 700, color: '#0f172a' }}>
+                      {latitude != null ? Number(latitude).toFixed(6) : '-'}
+                    </div>
                   </div>
-                  <div>
-                    <label style={{ display: 'block', marginBottom: '2px' }}>Longitude GPS:</label>
-                    <input type="number" step="0.000001" value={longitude ?? ''} onChange={(e) => setLongitude(e.target.value ? parseFloat(e.target.value) : null)} style={{ width: '100%', padding: '4px', fontSize: '0.75rem' }} />
+                  <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '0.45rem 0.6rem' }}>
+                    <div style={{ fontSize: '0.68rem', color: '#64748b' }}>Longitude</div>
+                    <div style={{ fontFamily: 'monospace', fontWeight: 700, color: '#0f172a' }}>
+                      {longitude != null ? Number(longitude).toFixed(6) : '-'}
+                    </div>
                   </div>
-                  <div>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}>
-                      <input type="checkbox" checked={isMockLocation} onChange={(e) => setIsMockLocation(e.target.checked)} />
-                      <span>Simulasikan Fake GPS (Mock)</span>
-                    </label>
+                  <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '0.45rem 0.6rem' }}>
+                    <div style={{ fontSize: '0.68rem', color: '#64748b' }}>Akurasi GPS</div>
+                    <div style={{ fontFamily: 'monospace', fontWeight: 700, color: '#0f172a' }}>
+                      {accuracyMeters != null ? `±${Math.round(accuracyMeters)} m` : '-'}
+                    </div>
                   </div>
-                  <div>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}>
-                      <input type="checkbox" checked={isEmulator} onChange={(e) => setIsEmulator(e.target.checked)} />
-                      <span>Simulasikan Emulator Android</span>
-                    </label>
-                  </div>
+                </div>
+                <div style={{ marginTop: '0.5rem', fontSize: '0.7rem', color: '#64748b' }}>
+                  🔒 Koordinat diambil langsung dari GPS perangkat dan tidak dapat diubah manual. Validasi jarak Haversine & jadwal tetap diverifikasi ulang di server.
                 </div>
               </div>
 
@@ -1468,7 +1600,7 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
         }}>
           <div style={{ position: 'relative', maxWidth: '800px', width: '100%', textAlign: 'center' }}>
             <button
-              onClick={() => setWatermarkedPhotoPreview(null)}
+              onClick={closeWatermarkedPhoto}
               style={{
                 position: 'absolute',
                 top: '-40px',
@@ -1602,23 +1734,36 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
               {/* Smart Document Uploader */}
               <div style={{ marginBottom: '1.5rem' }}>
                 <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: '0.35rem' }}>
-                  Unggah Bukti Dokumen (Kompresi Client-Side Otomatis)
+                  * Unggah Bukti Dokumen <span style={{ color: '#dc2626' }}>(Wajib — JPG, JPEG, PNG, atau PDF, maks. 5 MB)</span>
                 </label>
                 <input
+                  key={`modal-bukti-${buktiInputKey}`}
                   type="file"
-                  accept="image/png, image/jpeg"
+                  accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
                   onChange={handleProofImageChange}
+                  required
                   style={{ width: '100%', fontSize: '0.85rem' }}
                 />
-                {previewBukti && (
+                {buktiError && (
+                  <div style={{ marginTop: '0.5rem', padding: '0.5rem 0.75rem', borderRadius: '8px', background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', fontSize: '0.78rem', fontWeight: 600 }}>
+                    ⚠️ {buktiError}
+                  </div>
+                )}
+                {buktiFileInfo && !buktiError && (
                   <div style={{ marginTop: '0.5rem', textAlign: 'center' }}>
-                    <img
-                      src={previewBukti}
-                      alt="Preview Bukti"
-                      style={{ maxHeight: '140px', borderRadius: '8px', border: '1px solid #cbd5e1' }}
-                    />
-                    <div style={{ fontSize: '0.7rem', color: '#059669', marginTop: '2px' }}>
-                      ✓ Gambar berhasil dikompresi otomatis di sisi klien
+                    {buktiFileInfo.isPdf ? (
+                      <div style={{ padding: '0.5rem 0.85rem', borderRadius: '8px', background: '#eef2ff', border: '1px solid #c7d2fe', color: '#3730a3', fontSize: '0.8rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <FileText size={16} /> {buktiFileInfo.name} ({(buktiFileInfo.size / 1024).toFixed(1)} KB)
+                      </div>
+                    ) : previewBukti ? (
+                      <img
+                        src={previewBukti}
+                        alt="Preview Bukti"
+                        style={{ maxHeight: '140px', borderRadius: '8px', border: '1px solid #cbd5e1' }}
+                      />
+                    ) : null}
+                    <div style={{ fontSize: '0.7rem', color: '#059669', marginTop: '4px', fontWeight: 600 }}>
+                      ✓ Bukti dokumen valid & siap dikirim
                     </div>
                   </div>
                 )}
@@ -1647,7 +1792,7 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
         </div>
       )}
 
-      {/* Lightbox Bukti Izin Modal */}
+      {/* Lightbox Bukti Izin Modal (Mendukung Gambar & PDF) */}
       {selectedBukti && (
         <div style={{
           position: 'fixed',
@@ -1662,9 +1807,9 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
           justifyContent: 'center',
           padding: '1rem'
         }}>
-          <div style={{ position: 'relative', maxWidth: '700px', width: '100%', textAlign: 'center' }}>
+          <div style={{ position: 'relative', maxWidth: '820px', width: '100%', textAlign: 'center' }}>
             <button
-              onClick={() => setSelectedBukti(null)}
+              onClick={closeSelectedBukti}
               style={{
                 position: 'absolute',
                 top: '-40px',
@@ -1682,11 +1827,32 @@ const DashboardPenghuni = ({ activeTab = 'dashboard' }) => {
             >
               <X size={18} />
             </button>
-            <img
-              src={selectedBukti}
-              alt="Lampiran Bukti Dokumen"
-              style={{ width: '100%', maxHeight: '80vh', objectFit: 'contain', borderRadius: '12px', border: '2px solid #fff' }}
-            />
+            {selectedBukti.isPdf ? (
+              <div style={{ background: '#fff', borderRadius: '12px', overflow: 'hidden', border: '2px solid #fff' }}>
+                <iframe
+                  src={selectedBukti.url}
+                  title="Lampiran Bukti PDF"
+                  style={{ width: '100%', height: '75vh', border: 'none' }}
+                />
+                <div style={{ padding: '0.6rem', background: '#f8fafc', borderTop: '1px solid #e2e8f0' }}>
+                  <a
+                    href={selectedBukti.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-secondary"
+                    style={{ fontSize: '0.8rem', padding: '0.35rem 0.75rem', textDecoration: 'none' }}
+                  >
+                    Buka PDF di Tab Baru
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <img
+                src={selectedBukti.url || selectedBukti}
+                alt="Lampiran Bukti Dokumen"
+                style={{ width: '100%', maxHeight: '80vh', objectFit: 'contain', borderRadius: '12px', border: '2px solid #fff' }}
+              />
+            )}
             <div style={{ color: '#fff', marginTop: '0.5rem', fontSize: '0.85rem' }}>
               Lampiran Bukti Surat / Dokumen Perizinan
             </div>
