@@ -1,2 +1,8 @@
 android/.gradle/
 backend/uploads/
+
+# Runtime security data
+backend/data/
+
+# Local API testing files (may contain sensitive data)
+docs/thunder-client/
