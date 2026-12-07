@@ -31,3 +31,9 @@ build/
 
 ### VS Code ###
 .vscode/
+
+# Gradle cache
+android/.gradle/
+
+# Uploaded test files
+backend/uploads/
