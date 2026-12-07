@@ -24,7 +24,6 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/presensi")
-@CrossOrigin(origins = "*")
 public class PresensiController {
 
     @Autowired

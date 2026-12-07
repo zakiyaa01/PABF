@@ -51,7 +51,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
-@TestPropertySource(properties = "app.security.revocation-store-path=target/test-revoked-tokens.tsv")
+@TestPropertySource(properties = {
+        "app.security.revocation-store-path=target/test-revoked-tokens.tsv",
+        "app.jwt.secret=test-only-jwt-signing-key-for-automated-tests-min-32-bytes",
+        "app.cors.allowed-origins=http://localhost:5173,http://127.0.0.1:5173"
+})
 class SecurityRbacIntegrationTest {
 
     @Autowired
@@ -659,5 +663,32 @@ class SecurityRbacIntegrationTest {
         tokenRevocationService.loadFromDisk();
         mockMvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + freshTokenAfterChange))
                 .andExpect(status().isUnauthorized());
+    }
+
+    // 10. Hardening Keamanan: CORS origin eksplisit (tanpa wildcard '*') & penolakan password whitespace-only
+    @Test
+    @DisplayName("Security Hardening: CORS hanya mengizinkan origin eksplisit (bukan '*') & reset-password menolak whitespace-only")
+    void testCorsExplicitOriginsAndWhitespacePasswordRejected() throws Exception {
+        // Origin terdaftar diizinkan dengan header origin eksplisit (bukan '*') + credentials=true
+        mockMvc.perform(options("/api/auth/forgot-password")
+                        .header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "POST"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"))
+                .andExpect(header().string("Access-Control-Allow-Credentials", "true"));
+
+        // Origin asing tidak boleh mendapatkan header Access-Control-Allow-Origin
+        mockMvc.perform(options("/api/auth/forgot-password")
+                        .header("Origin", "https://evil.example")
+                        .header("Access-Control-Request-Method", "POST"))
+                .andExpect(status().isForbidden())
+                .andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
+
+        // Reset password dengan whitespace-only harus ditolak 400
+        mockMvc.perform(post("/api/auth/reset-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"token\":\"sample-token\",\"newPassword\":\"      \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
     }
 }

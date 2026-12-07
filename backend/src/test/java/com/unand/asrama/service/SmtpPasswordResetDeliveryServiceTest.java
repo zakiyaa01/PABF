@@ -10,6 +10,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -40,6 +41,7 @@ class SmtpPasswordResetDeliveryServiceTest {
         ReflectionTestUtils.setField(smtpService, "mailSenderProvider", mailSenderProvider);
         ReflectionTestUtils.setField(smtpService, "mailHost", "smtp.gmail.com");
         ReflectionTestUtils.setField(smtpService, "mailUsername", "asrama.sender@unand.ac.id");
+        ReflectionTestUtils.setField(smtpService, "mailPassword", "dummy-test-mail-pass");
         ReflectionTestUtils.setField(smtpService, "mailFrom", "asrama.sender@unand.ac.id");
         ReflectionTestUtils.setField(smtpService, "expiryMinutes", 15L);
 
@@ -91,6 +93,74 @@ class SmtpPasswordResetDeliveryServiceTest {
                 () -> smtpService.deliverResetToken(activeUser, "dummyToken", LocalDateTime.now().plusMinutes(15)));
         assertTrue(ex.getMessage().contains("belum dikonfigurasi"));
         verify(javaMailSender, never()).send(any(MimeMessage.class));
+    }
+
+    @Test
+    @DisplayName("SMTP Delivery: Menolak dengan aman bila spring.mail.password kosong atau whitespace")
+    void testSmtpDeliveryFailsSafelyWhenPasswordMissing() {
+        ReflectionTestUtils.setField(smtpService, "mailPassword", "   ");
+        when(mailSenderProvider.getIfAvailable()).thenReturn(javaMailSender);
+
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> smtpService.assertDeliveryReady());
+        assertTrue(ex.getMessage().contains("belum dikonfigurasi"));
+        verify(javaMailSender, never()).send(any(MimeMessage.class));
+    }
+
+    @Test
+    @DisplayName("Profile Guard: Mode local-log TIDAK aktif pada default, staging, prod, production, maupun dev+staging")
+    void testLocalLogDisabledOutsideExplicitDevProfile() {
+        ApplicationContextRunner baseRunner = new ApplicationContextRunner()
+                .withUserConfiguration(SmtpPasswordResetDeliveryService.class, LocalLogPasswordResetDeliveryService.class);
+
+        // default + local-log -> hanya SMTP aktif
+        baseRunner.withPropertyValues("app.reset-password.delivery-mode=local-log")
+                .run(ctx -> {
+                    assertTrue(ctx.getBeansOfType(LocalLogPasswordResetDeliveryService.class).isEmpty());
+                    assertEquals(1, ctx.getBeansOfType(SmtpPasswordResetDeliveryService.class).size());
+                });
+
+        // staging + local-log -> hanya SMTP aktif
+        baseRunner.withPropertyValues("spring.profiles.active=staging", "app.reset-password.delivery-mode=local-log")
+                .run(ctx -> {
+                    assertTrue(ctx.getBeansOfType(LocalLogPasswordResetDeliveryService.class).isEmpty());
+                    assertEquals(1, ctx.getBeansOfType(SmtpPasswordResetDeliveryService.class).size());
+                });
+
+        // prod + local-log -> hanya SMTP aktif
+        baseRunner.withPropertyValues("spring.profiles.active=prod", "app.reset-password.delivery-mode=local-log")
+                .run(ctx -> {
+                    assertTrue(ctx.getBeansOfType(LocalLogPasswordResetDeliveryService.class).isEmpty());
+                    assertEquals(1, ctx.getBeansOfType(SmtpPasswordResetDeliveryService.class).size());
+                });
+
+        // production + local-log -> hanya SMTP aktif
+        baseRunner.withPropertyValues("spring.profiles.active=production", "app.reset-password.delivery-mode=local-log")
+                .run(ctx -> {
+                    assertTrue(ctx.getBeansOfType(LocalLogPasswordResetDeliveryService.class).isEmpty());
+                    assertEquals(1, ctx.getBeansOfType(SmtpPasswordResetDeliveryService.class).size());
+                });
+
+        // dev,staging + local-log -> hanya SMTP aktif
+        baseRunner.withPropertyValues("spring.profiles.active=dev,staging", "app.reset-password.delivery-mode=local-log")
+                .run(ctx -> {
+                    assertTrue(ctx.getBeansOfType(LocalLogPasswordResetDeliveryService.class).isEmpty());
+                    assertEquals(1, ctx.getBeansOfType(SmtpPasswordResetDeliveryService.class).size());
+                });
+
+        // dev + smtp (default) -> hanya SMTP aktif
+        baseRunner.withPropertyValues("spring.profiles.active=dev", "app.reset-password.delivery-mode=smtp")
+                .run(ctx -> {
+                    assertTrue(ctx.getBeansOfType(LocalLogPasswordResetDeliveryService.class).isEmpty());
+                    assertEquals(1, ctx.getBeansOfType(SmtpPasswordResetDeliveryService.class).size());
+                });
+
+        // dev + local-log -> local-log aktif, SMTP tidak aktif (eksplisit dev lokal)
+        baseRunner.withPropertyValues("spring.profiles.active=dev", "app.reset-password.delivery-mode=local-log")
+                .run(ctx -> {
+                    assertEquals(1, ctx.getBeansOfType(LocalLogPasswordResetDeliveryService.class).size());
+                    assertTrue(ctx.getBeansOfType(SmtpPasswordResetDeliveryService.class).isEmpty());
+                });
     }
 
     @Test

@@ -1,5 +1,7 @@
 package com.unand.asrama.service;
 
+import com.unand.asrama.dto.LoginRequest;
+import com.unand.asrama.dto.LoginResponse;
 import com.unand.asrama.entity.PasswordResetToken;
 import com.unand.asrama.entity.User;
 import com.unand.asrama.repository.PasswordResetTokenRepository;
@@ -205,5 +207,191 @@ class AuthAccountFeaturesTest {
         assertTrue(afterRestart.isTokenRevoked(sampleJwt), "JWT yang di-logout harus tetap dicabut setelah restart!");
         assertTrue(afterRestart.isUserTokenRevoked(501, System.currentTimeMillis() - 5000L),
                 "Batas pencabutan user harus tetap berlaku setelah restart!");
+    }
+
+    @Test
+    @DisplayName("Validasi Password & JWT Secret: Tolak password kosong/whitespace dan tolak JWT_SECRET kosong/terlalu pendek")
+    void testWhitespacePasswordAndJwtSecretValidation() {
+        // Password baru kosong atau hanya whitespace ditolak pada reset-password & change-password
+        assertThrows(IllegalArgumentException.class, () -> authService.resetPasswordWithToken("any-token", ""));
+        assertThrows(IllegalArgumentException.class, () -> authService.resetPasswordWithToken("any-token", "      "));
+        assertThrows(IllegalArgumentException.class, () -> authService.resetPasswordWithToken("any-token", "\t\n   \r "));
+        assertThrows(IllegalArgumentException.class, () -> authService.resetPasswordWithToken("any-token", "  abc  "));
+
+        assertThrows(IllegalArgumentException.class, () -> authService.changeOwnPassword(501, "penghuni123", "      "));
+        assertThrows(IllegalArgumentException.class, () -> authService.changeOwnPassword(501, "penghuni123", "  ab  "));
+
+        // JwtTokenProvider wajib menolak secret kosong / whitespace / kurang dari 32 byte
+        JwtTokenProvider provider = new JwtTokenProvider();
+        ReflectionTestUtils.setField(provider, "jwtSecret", "");
+        assertThrows(IllegalStateException.class, provider::validateConfiguration);
+
+        ReflectionTestUtils.setField(provider, "jwtSecret", "                                        ");
+        assertThrows(IllegalStateException.class, provider::validateConfiguration);
+
+        ReflectionTestUtils.setField(provider, "jwtSecret", "too-short-secret");
+        assertThrows(IllegalStateException.class, provider::validateConfiguration);
+
+        ReflectionTestUtils.setField(provider, "jwtSecret", "valid-test-signing-key-with-at-least-32-bytes");
+        assertDoesNotThrow(provider::validateConfiguration);
+    }
+
+    @Test
+    @DisplayName("P0 Anti-Bypass Biometrik: Login dengan isBiometric=true wajib ditolak (baik deviceId kosong, null, maupun cocok)")
+    void testBiometricLoginBypassAlwaysRejected() {
+        User adminNoDevice = new User();
+        adminNoDevice.setId(500);
+        adminNoDevice.setNim("ADM001");
+        adminNoDevice.setEmail("admin@unand.ac.id");
+        adminNoDevice.setRole(User.Role.Admin);
+        adminNoDevice.setPassword(passwordEncoder.encode("adminPassTest"));
+        adminNoDevice.setDeviceId(null);
+        adminNoDevice.setIsActive(true);
+
+        activePenghuni.setDeviceId("ANDROID_ID_A1B2C3D4");
+
+        when(userRepository.findByEmailOrNim("admin@unand.ac.id", "admin@unand.ac.id"))
+                .thenReturn(Optional.of(adminNoDevice));
+        when(userRepository.findByEmailOrNim("2211521001", "2211521001"))
+                .thenReturn(Optional.of(activePenghuni));
+
+        // 1. Admin tanpa deviceId + isBiometric=true + tanpa password -> DITOLAK
+        LoginRequest reqAdminBypass = new LoginRequest();
+        reqAdminBypass.setIdentifier("admin@unand.ac.id");
+        reqAdminBypass.setPassword(null);
+        reqAdminBypass.setDeviceId(null);
+        reqAdminBypass.setIsBiometric(true);
+        assertThrows(RuntimeException.class, () -> authService.login(reqAdminBypass));
+
+        // 2. Penghuni + isBiometric=true + deviceId kosong -> DITOLAK
+        LoginRequest reqNoDevice = new LoginRequest();
+        reqNoDevice.setIdentifier("2211521001");
+        reqNoDevice.setPassword(null);
+        reqNoDevice.setDeviceId("");
+        reqNoDevice.setIsBiometric(true);
+        assertThrows(RuntimeException.class, () -> authService.login(reqNoDevice));
+
+        // 3. Penghuni + isBiometric=true + deviceId cocok + tanpa password -> DITOLAK
+        LoginRequest reqMatchingDevice = new LoginRequest();
+        reqMatchingDevice.setIdentifier("2211521001");
+        reqMatchingDevice.setPassword(null);
+        reqMatchingDevice.setDeviceId("ANDROID_ID_A1B2C3D4");
+        reqMatchingDevice.setIsBiometric(true);
+        assertThrows(RuntimeException.class, () -> authService.login(reqMatchingDevice));
+
+        // 4. Penghuni + isBiometric=true + bahkan dengan password benar -> tetap DITOLAK (jalur biometrik nonaktif)
+        LoginRequest reqBioWithPass = new LoginRequest();
+        reqBioWithPass.setIdentifier("2211521001");
+        reqBioWithPass.setPassword("penghuni123");
+        reqBioWithPass.setDeviceId("ANDROID_ID_A1B2C3D4");
+        reqBioWithPass.setIsBiometric(true);
+        assertThrows(RuntimeException.class, () -> authService.login(reqBioWithPass));
+
+        // 5. Login normal tanpa password (null / kosong) -> DITOLAK
+        LoginRequest reqNullPass = new LoginRequest("2211521001", null);
+        reqNullPass.setIsBiometric(false);
+        assertThrows(RuntimeException.class, () -> authService.login(reqNullPass));
+
+        LoginRequest reqEmptyPass = new LoginRequest("2211521001", "");
+        reqEmptyPass.setIsBiometric(false);
+        assertThrows(RuntimeException.class, () -> authService.login(reqEmptyPass));
+
+        // Pastikan tidak ada token yang diterbitkan untuk seluruh upaya bypass di atas
+        verify(tokenProvider, never()).generateAccessToken(any(User.class));
+        verify(tokenProvider, never()).generateRefreshToken(any(User.class));
+    }
+
+    @Test
+    @DisplayName("Login Normal & Bind/Unbind Device: Password valid berhasil, Single-Device Lock & bind/unbind tetap berfungsi")
+    void testNormalPasswordLoginAndDeviceBindingUnchanged() {
+        activePenghuni.setDeviceId(null);
+        when(userRepository.findByEmailOrNim("2211521001", "2211521001")).thenReturn(Optional.of(activePenghuni));
+        when(userRepository.findById(501)).thenReturn(Optional.of(activePenghuni));
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(tokenProvider.generateAccessToken(activePenghuni)).thenReturn("mock-access-token");
+        when(tokenProvider.generateRefreshToken(activePenghuni)).thenReturn("mock-refresh-token");
+
+        // 1. Login pertama kali dengan password benar + deviceId -> berhasil & deviceId terikat
+        LoginRequest firstLogin = new LoginRequest("2211521001", "penghuni123");
+        firstLogin.setDeviceId("ANDROID_ID_A1B2C3D4");
+        firstLogin.setIsBiometric(false);
+        LoginResponse response = authService.login(firstLogin);
+        assertNotNull(response);
+        assertEquals("mock-access-token", response.getToken());
+        assertEquals("ANDROID_ID_A1B2C3D4", activePenghuni.getDeviceId());
+
+        // 2. Login ulang dengan password salah -> ditolak
+        LoginRequest wrongPass = new LoginRequest("2211521001", "salahPassword");
+        wrongPass.setDeviceId("ANDROID_ID_A1B2C3D4");
+        wrongPass.setIsBiometric(false);
+        assertThrows(RuntimeException.class, () -> authService.login(wrongPass));
+
+        // 3. Login dengan password benar tetapi deviceId berbeda -> ditolak oleh Single-Device Lock
+        LoginRequest otherDevice = new LoginRequest("2211521001", "penghuni123");
+        otherDevice.setDeviceId("ANDROID_ID_OTHER_999");
+        otherDevice.setIsBiometric(false);
+        RuntimeException lockEx = assertThrows(RuntimeException.class, () -> authService.login(otherDevice));
+        assertTrue(lockEx.getMessage().contains("Single-Device Lock"));
+
+        // 4. Unbind & Bind device tetap berfungsi normal
+        authService.unbindDevice(501);
+        assertNull(activePenghuni.getDeviceId());
+        assertEquals(Boolean.FALSE, activePenghuni.getBiometricEnabled());
+
+        authService.bindDevice(501, "ANDROID_ID_NEW_001");
+        assertEquals("ANDROID_ID_NEW_001", activePenghuni.getDeviceId());
+        assertEquals(Boolean.TRUE, activePenghuni.getBiometricEnabled());
+    }
+
+    @Test
+    @DisplayName("P1 Anti-Plaintext Fallback: Password plaintext & pengiriman string hash ditolak pada login dan ubah password; hanya BCrypt valid yang diterima")
+    void testPlaintextPasswordFallbackRemoved_OnlyBcryptAccepted() {
+        // 1. Akun legacy dengan password plaintext tersimpan di DB
+        User legacyPlaintextUser = new User();
+        legacyPlaintextUser.setId(509);
+        legacyPlaintextUser.setNim("2211529999");
+        legacyPlaintextUser.setEmail("legacy@unand.ac.id");
+        legacyPlaintextUser.setRole(User.Role.Penghuni);
+        legacyPlaintextUser.setPassword("plainLegacyPass");
+        legacyPlaintextUser.setIsActive(true);
+
+        when(userRepository.findByEmailOrNim("legacy@unand.ac.id", "legacy@unand.ac.id"))
+                .thenReturn(Optional.of(legacyPlaintextUser));
+        when(userRepository.findById(509)).thenReturn(Optional.of(legacyPlaintextUser));
+
+        // Login memakai plaintext yang persis sama dengan kolom password -> DITOLAK & tidak auto-migrasi
+        LoginRequest legacyLogin = new LoginRequest("legacy@unand.ac.id", "plainLegacyPass");
+        assertThrows(RuntimeException.class, () -> authService.login(legacyLogin));
+        assertEquals("plainLegacyPass", legacyPlaintextUser.getPassword());
+        verify(tokenProvider, never()).generateAccessToken(legacyPlaintextUser);
+
+        // Ubah password memakai plaintext lama -> DITOLAK
+        assertThrows(IllegalArgumentException.class,
+                () -> authService.changeOwnPassword(509, "plainLegacyPass", "baruAman2026"));
+
+        // 2. Akun valid dengan hash BCrypt
+        String storedBcryptHash = activePenghuni.getPassword();
+        when(userRepository.findByEmailOrNim("farhan@unand.ac.id", "farhan@unand.ac.id"))
+                .thenReturn(Optional.of(activePenghuni));
+        when(userRepository.findById(501)).thenReturn(Optional.of(activePenghuni));
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(tokenProvider.generateAccessToken(activePenghuni)).thenReturn("mock-access");
+        when(tokenProvider.generateRefreshToken(activePenghuni)).thenReturn("mock-refresh");
+
+        // Mengirim string hash BCrypt langsung sebagai input password -> DITOLAK di login & changeOwnPassword
+        LoginRequest hashAsPasswordLogin = new LoginRequest("farhan@unand.ac.id", storedBcryptHash);
+        assertThrows(RuntimeException.class, () -> authService.login(hashAsPasswordLogin));
+        assertThrows(IllegalArgumentException.class,
+                () -> authService.changeOwnPassword(501, storedBcryptHash, "baruAman2026"));
+
+        // Login & ubah password normal dengan BCrypt -> BERHASIL dan hasil tersimpan dalam format BCrypt
+        LoginResponse okLogin = authService.login(new LoginRequest("farhan@unand.ac.id", "penghuni123"));
+        assertNotNull(okLogin);
+        assertEquals("mock-access", okLogin.getToken());
+
+        assertDoesNotThrow(() -> authService.changeOwnPassword(501, "penghuni123", "baruBcrypt2026"));
+        assertNotEquals("baruBcrypt2026", activePenghuni.getPassword());
+        assertTrue(activePenghuni.getPassword().startsWith("$2"));
+        assertTrue(passwordEncoder.matches("baruBcrypt2026", activePenghuni.getPassword()));
     }
 }

@@ -119,7 +119,7 @@ const DashboardAdmin = ({ activeTab = 'dashboard' }) => {
       asal: '',
       jenisKelamin: 'L',
       email: '',
-      password: 'password123',
+      password: import.meta.env.DEV ? 'password123' : '',
       role: 'Penghuni',
       kamarId: kamarList[0]?.id || '',
       fasilId: '',
@@ -1235,6 +1235,8 @@ const DashboardAdmin = ({ activeTab = 'dashboard' }) => {
                     type="password"
                     value={userForm.password}
                     onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
+                    required={!editingUser}
+                    minLength={!editingUser ? 6 : undefined}
                     placeholder={editingUser ? 'Biarkan kosong jika tidak diubah' : 'Minimal 6 karakter'}
                     style={{ width: '100%', padding: '0.5rem', borderRadius: '6px', border: '1px solid #cbd5e1' }}
                   />

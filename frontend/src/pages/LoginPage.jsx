@@ -4,9 +4,9 @@ import { useAuth } from '../contexts/AuthContext';
 import { Shield, Lock, User as UserIcon, Smartphone, CheckCircle2, Key, X } from 'lucide-react';
 
 const LoginPage = () => {
-  const [identifier, setIdentifier] = useState('2211521001');
-  const [password, setPassword] = useState('penghuni123');
-  const [deviceId, setDeviceId] = useState('ANDROID_ID_A1B2C3D4');
+  const [identifier, setIdentifier] = useState(import.meta.env.DEV ? '2211521001' : '');
+  const [password, setPassword] = useState(import.meta.env.DEV ? 'penghuni123' : '');
+  const [deviceId, setDeviceId] = useState(import.meta.env.DEV ? 'ANDROID_ID_A1B2C3D4' : '');
   const [isBiometric, setIsBiometric] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -77,8 +77,12 @@ const LoginPage = () => {
       setForgotFeedback({ type: 'error', text: 'Token reset password wajib diisi.' });
       return;
     }
-    if (resetNewPassword.length < 6) {
-      setForgotFeedback({ type: 'error', text: 'Kata sandi baru minimal 6 karakter.' });
+    if (!resetNewPassword.trim()) {
+      setForgotFeedback({ type: 'error', text: 'Kata sandi baru wajib diisi dan tidak boleh hanya berisi spasi.' });
+      return;
+    }
+    if (resetNewPassword.trim().length < 6) {
+      setForgotFeedback({ type: 'error', text: 'Kata sandi baru minimal 6 karakter (tanpa mengandalkan spasi di awal/akhir).' });
       return;
     }
     if (resetNewPassword !== resetConfirmPassword) {
@@ -129,7 +133,8 @@ const LoginPage = () => {
     }
   };
 
-  const setPresetCredentials = (presetIdentifier, presetPassword, presetDeviceId = 'ANDROID_ID_A1B2C3D4') => {
+  const setPresetCredentials = (presetIdentifier, presetPassword, presetDeviceId = '') => {
+    if (!import.meta.env.DEV) return;
     setIdentifier(presetIdentifier);
     setPassword(presetPassword);
     setDeviceId(presetDeviceId);
@@ -369,7 +374,8 @@ const LoginPage = () => {
             </button>
           </form>
 
-          {/* Preset Buttons for Graders / Testers */}
+          {/* Preset Buttons for Local Development Only (stripped in production build) */}
+          {import.meta.env.DEV && (
           <div style={{ marginTop: '1.75rem', borderTop: '1px solid #e2e8f0', paddingTop: '1.25rem' }}>
             <div style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 600, textAlign: 'center', marginBottom: '0.75rem' }}>
               AKSES CEPAT PENGUJIAN (DEMO ROLE):
@@ -425,6 +431,7 @@ const LoginPage = () => {
               </button>
             </div>
           </div>
+          )}
         </div>
       </div>
       {/* Modal Lupa & Reset Kata Sandi (Token 1x Pakai, 15 Menit) */}

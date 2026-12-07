@@ -11,11 +11,12 @@ import java.time.LocalDateTime;
 
 /**
  * Fallback khusus pengembangan lokal (localhost) jika SMTP belum dikonfigurasi.
- * WAJIB diaktifkan secara eksplisit melalui APP_RESET_PASSWORD_DELIVERY_MODE=local-log
- * dan tidak pernah aktif pada profil Spring 'prod'.
+ * WAJIB diaktifkan secara eksplisit melalui profil Spring 'dev' DAN
+ * APP_RESET_PASSWORD_DELIVERY_MODE=local-log.
+ * Tidak pernah aktif pada profil default, 'staging', 'prod', maupun 'production'.
  */
 @Service
-@Profile("!prod")
+@Profile("dev & !staging & !prod & !production")
 @ConditionalOnProperty(name = "app.reset-password.delivery-mode", havingValue = "local-log", matchIfMissing = false)
 public class LocalLogPasswordResetDeliveryService implements PasswordResetDeliveryService {
 

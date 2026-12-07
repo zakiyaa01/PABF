@@ -22,7 +22,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "DEV_DEMO_IDENTIFIER", "\"2211521001\"")
+            buildConfigField("String", "DEV_DEMO_PASSWORD", "\"penghuni123\"")
+        }
         release {
+            buildConfigField("String", "DEV_DEMO_IDENTIFIER", "\"\"")
+            buildConfigField("String", "DEV_DEMO_PASSWORD", "\"\"")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -39,6 +45,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.8"

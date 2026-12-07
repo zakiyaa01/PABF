@@ -1,8 +1,16 @@
 android/.gradle/
+uploads/
 backend/uploads/
 
 # Runtime security data
 backend/data/
+
+# Local environment & signing secrets
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
 
 # Local API testing files (may contain sensitive data)
 docs/thunder-client/

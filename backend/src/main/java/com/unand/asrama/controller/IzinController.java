@@ -16,7 +16,6 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/izin")
-@CrossOrigin(origins = "*")
 public class IzinController {
 
     @Autowired

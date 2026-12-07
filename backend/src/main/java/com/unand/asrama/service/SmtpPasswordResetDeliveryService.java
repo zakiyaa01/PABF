@@ -7,7 +7,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
+import org.springframework.context.annotation.Condition;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
+import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.mail.MailException;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
@@ -20,12 +25,28 @@ import java.util.Locale;
 
 /**
  * Implementasi pengiriman token reset password via SMTP (Spring Boot Mail / JavaMailSender).
- * Aktif secara default (app.reset-password.delivery-mode=smtp) dan wajib aktif pada profil 'prod'.
+ * Aktif secara default (app.reset-password.delivery-mode=smtp) serta selalu aktif di luar profil 'dev'
+ * (termasuk profil default, 'staging', 'prod', dan 'production').
  * Tidak pernah mencatat token mentah maupun kredensial SMTP ke log aplikasi.
  */
 @Service
-@ConditionalOnExpression("'${app.reset-password.delivery-mode:smtp}' == 'smtp' or @environment.acceptsProfiles(T(org.springframework.core.env.Profiles).of('prod'))")
+@Conditional(SmtpPasswordResetDeliveryService.SmtpDeliveryCondition.class)
 public class SmtpPasswordResetDeliveryService implements PasswordResetDeliveryService {
+
+    /**
+     * Kondisi aktifasi SMTP delivery: selalu aktif kecuali jika aplikasi dijalankan secara eksplisit
+     * pada profil 'dev' (bukan staging/prod/production) dengan app.reset-password.delivery-mode=local-log.
+     */
+    public static class SmtpDeliveryCondition implements Condition {
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            Environment env = context.getEnvironment();
+            String mode = env.getProperty("app.reset-password.delivery-mode", "smtp");
+            boolean localLogMode = "local-log".equalsIgnoreCase(mode != null ? mode.trim() : "");
+            boolean strictDevOnly = env.acceptsProfiles(Profiles.of("dev & !staging & !prod & !production"));
+            return !(localLogMode && strictDevOnly);
+        }
+    }
 
     private static final Logger log = LoggerFactory.getLogger(SmtpPasswordResetDeliveryService.class);
     public static final String EMAIL_SUBJECT = "Permintaan Reset Kata Sandi — Sistem Absensi Asrama UNAND";
@@ -42,6 +63,9 @@ public class SmtpPasswordResetDeliveryService implements PasswordResetDeliverySe
     @Value("${spring.mail.username:}")
     private String mailUsername;
 
+    @Value("${spring.mail.password:}")
+    private String mailPassword;
+
     @Value("${app.mail.from:}")
     private String mailFrom;
 
@@ -51,8 +75,10 @@ public class SmtpPasswordResetDeliveryService implements PasswordResetDeliverySe
     @Override
     public void assertDeliveryReady() {
         JavaMailSender mailSender = mailSenderProvider != null ? mailSenderProvider.getIfAvailable() : null;
-        if (mailSender == null || mailHost == null || mailHost.trim().isEmpty()
-                || mailUsername == null || mailUsername.trim().isEmpty()) {
+        if (mailSender == null
+                || mailHost == null || mailHost.trim().isEmpty()
+                || mailUsername == null || mailUsername.trim().isEmpty()
+                || mailPassword == null || mailPassword.trim().isEmpty()) {
             log.error("[SMTP] Layanan email reset password tidak siap: konfigurasi SMTP (MAIL_HOST / MAIL_USERNAME / MAIL_PASSWORD) belum lengkap.");
             throw new IllegalStateException(
                     "Layanan pengiriman email reset kata sandi belum dikonfigurasi dengan benar. Silakan hubungi administrator."

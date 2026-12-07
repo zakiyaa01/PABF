@@ -4,21 +4,34 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
-import java.io.File;
-import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
+import java.util.Iterator;
+import java.util.Locale;
 import java.util.UUID;
 
 @Service
 public class WatermarkService {
 
+    private static final int MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
+    private static final int MAX_BASE64_LENGTH = 7_500_000;
+    private static final int MAX_DIMENSION = 4096;
+    private static final long MAX_PIXELS = 16_000_000L;
+    private static final ZoneId ZONE_WIB = ZoneId.of("Asia/Jakarta");
+
     @Value("${app.upload.dir:uploads}")
-    private String uploadBaseDir;
+    private String uploadBaseDir = "uploads";
 
     private static final DateTimeFormatter FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
@@ -37,28 +50,48 @@ public class WatermarkService {
             return null;
         }
 
+        String trimmedInput = base64Image.trim();
+        if (trimmedInput.length() > MAX_BASE64_LENGTH) {
+            throw new IllegalArgumentException("Ukuran foto presensi melebihi batas maksimal 5MB.");
+        }
+
+        String cleanBase64 = trimmedInput;
+        int commaIdx = trimmedInput.indexOf(',');
+        if (commaIdx >= 0) {
+            String header = trimmedInput.substring(0, commaIdx).trim().toLowerCase(Locale.ROOT);
+            if (!header.equals("data:image/jpeg;base64")
+                    && !header.equals("data:image/jpg;base64")
+                    && !header.equals("data:image/png;base64")) {
+                throw new IllegalArgumentException("Format foto presensi tidak valid. Hanya JPG/JPEG atau PNG yang diperbolehkan.");
+            }
+            cleanBase64 = trimmedInput.substring(commaIdx + 1).trim();
+        }
+
+        byte[] imageBytes;
         try {
-            // Clean base64 header if present
-            String cleanBase64 = base64Image;
-            if (cleanBase64.contains(",")) {
-                cleanBase64 = cleanBase64.substring(cleanBase64.indexOf(",") + 1);
-            }
+            imageBytes = Base64.getDecoder().decode(cleanBase64);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("Format Base64 foto presensi tidak valid.");
+        }
 
-            byte[] imageBytes = Base64.getDecoder().decode(cleanBase64.trim());
-            BufferedImage originalImage = ImageIO.read(new ByteArrayInputStream(imageBytes));
+        if (imageBytes.length == 0) {
+            throw new IllegalArgumentException("Data foto presensi kosong.");
+        }
+        if (imageBytes.length > MAX_IMAGE_BYTES) {
+            throw new IllegalArgumentException("Ukuran foto presensi melebihi batas maksimal 5MB.");
+        }
+        if (!isJpeg(imageBytes) && !isPng(imageBytes)) {
+            throw new IllegalArgumentException("Signature file foto presensi tidak valid. Hanya gambar JPG/JPEG atau PNG yang diperbolehkan.");
+        }
 
-            if (originalImage == null) {
-                // If decoding fails, save raw bytes directly
-                return saveRawFallback(imageBytes, nim);
-            }
+        BufferedImage originalImage = readValidatedImage(imageBytes);
+        int width = originalImage.getWidth();
+        int height = originalImage.getHeight();
 
-            int width = originalImage.getWidth();
-            int height = originalImage.getHeight();
-
-            // Create canvas for drawing watermark
-            BufferedImage watermarked = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-            Graphics2D g2d = watermarked.createGraphics();
-
+        // Create canvas for drawing watermark
+        BufferedImage watermarked = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g2d = watermarked.createGraphics();
+        try {
             // Draw original image
             g2d.drawImage(originalImage, 0, 0, width, height, null);
             g2d.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
@@ -98,10 +131,12 @@ public class WatermarkService {
             String line2 = "NIM: " + (nim != null ? nim : "-") + " | " + (nama != null ? nama : "-") + " | " + (namaGedung != null ? namaGedung : "-");
             g2d.drawString(line2, textX, currentY);
 
-            // Line 3: Server Timestamp
+            // Line 3: Server Timestamp (Asia/Jakarta)
             currentY += lineSpacing;
             g2d.setColor(new Color(226, 232, 240));
-            String formattedTime = serverTimestamp != null ? serverTimestamp.format(FORMATTER) : LocalDateTime.now().format(FORMATTER);
+            String formattedTime = serverTimestamp != null
+                    ? serverTimestamp.format(FORMATTER)
+                    : LocalDateTime.now(ZONE_WIB).format(FORMATTER);
             String line3 = "Waktu Server: " + formattedTime + " WIB (Anti-Jam HP)";
             g2d.drawString(line3, textX, currentY);
 
@@ -114,40 +149,104 @@ public class WatermarkService {
                     accuracyMeters != null ? accuracyMeters : 0.0,
                     distanceMeters != null ? distanceMeters : 0.0);
             g2d.drawString(line4, textX, currentY);
-
+        } finally {
             g2d.dispose();
+        }
 
-            // Ensure destination directory exists
-            File dir = new File(uploadBaseDir + "/presensi");
-            if (!dir.exists()) {
-                dir.mkdirs();
+        try {
+            Path baseDir = Paths.get(uploadBaseDir != null && !uploadBaseDir.isBlank() ? uploadBaseDir : "uploads")
+                    .toAbsolutePath()
+                    .normalize();
+            Path presensiDir = baseDir.resolve("presensi").normalize();
+            if (!presensiDir.startsWith(baseDir)) {
+                throw new SecurityException("Direktori penyimpanan foto presensi tidak valid.");
+            }
+            Files.createDirectories(presensiDir);
+
+            String safeNim = sanitizeNim(nim);
+            String filename = "presensi_" + safeNim + "_" + System.currentTimeMillis() + "_"
+                    + UUID.randomUUID().toString().substring(0, 8) + ".jpg";
+            Path outputPath = presensiDir.resolve(filename).normalize();
+            if (!outputPath.startsWith(presensiDir)) {
+                throw new SecurityException("Nama file foto presensi tidak valid.");
             }
 
-            String filename = "presensi_" + (nim != null ? nim : "user") + "_" + System.currentTimeMillis() + ".jpg";
-            File outputFile = new File(dir, filename);
-            ImageIO.write(watermarked, "jpg", outputFile);
-
+            boolean written = ImageIO.write(watermarked, "jpg", outputPath.toFile());
+            if (!written) {
+                throw new IllegalStateException("Gagal menyimpan foto presensi ter-watermark.");
+            }
             return "/uploads/presensi/" + filename;
-        } catch (Exception e) {
-            e.printStackTrace();
-            return null;
+        } catch (IOException ex) {
+            throw new IllegalStateException("Gagal menulis file foto presensi ke penyimpanan.", ex);
         }
     }
 
-    private String saveRawFallback(byte[] imageBytes, String nim) {
-        try {
-            File dir = new File(uploadBaseDir + "/presensi");
-            if (!dir.exists()) {
-                dir.mkdirs();
+    private BufferedImage readValidatedImage(byte[] imageBytes) {
+        try (ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(imageBytes))) {
+            if (iis == null) {
+                throw new IllegalArgumentException("Stream foto presensi tidak dapat dibaca.");
             }
-            String filename = "presensi_raw_" + (nim != null ? nim : "user") + "_" + UUID.randomUUID() + ".jpg";
-            File outputFile = new File(dir, filename);
-            try (FileOutputStream fos = new FileOutputStream(outputFile)) {
-                fos.write(imageBytes);
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
+            if (!readers.hasNext()) {
+                throw new IllegalArgumentException("Format gambar foto presensi tidak dikenali. Hanya JPG/JPEG atau PNG yang diperbolehkan.");
             }
-            return "/uploads/presensi/" + filename;
-        } catch (Exception e) {
-            return null;
+            ImageReader reader = readers.next();
+            try {
+                String formatName = reader.getFormatName();
+                if (formatName == null
+                        || (!formatName.equalsIgnoreCase("jpeg")
+                        && !formatName.equalsIgnoreCase("jpg")
+                        && !formatName.equalsIgnoreCase("png"))) {
+                    throw new IllegalArgumentException("Format gambar foto presensi tidak didukung.");
+                }
+                reader.setInput(iis, true, true);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                if (width <= 0 || height <= 0
+                        || width > MAX_DIMENSION || height > MAX_DIMENSION
+                        || (long) width * height > MAX_PIXELS) {
+                    throw new IllegalArgumentException("Dimensi foto presensi tidak valid atau melebihi batas maksimal (4096x4096).");
+                }
+                BufferedImage img = reader.read(0);
+                if (img == null) {
+                    throw new IllegalArgumentException("File foto presensi rusak atau tidak dapat didekode.");
+                }
+                return img;
+            } finally {
+                reader.dispose();
+            }
+        } catch (IOException ex) {
+            throw new IllegalArgumentException("File foto presensi rusak atau tidak valid.");
         }
+    }
+
+    private static boolean isJpeg(byte[] bytes) {
+        return bytes.length >= 3
+                && (bytes[0] & 0xFF) == 0xFF
+                && (bytes[1] & 0xFF) == 0xD8
+                && (bytes[2] & 0xFF) == 0xFF;
+    }
+
+    private static boolean isPng(byte[] bytes) {
+        return bytes.length >= 8
+                && (bytes[0] & 0xFF) == 0x89
+                && bytes[1] == 0x50
+                && bytes[2] == 0x4E
+                && bytes[3] == 0x47
+                && bytes[4] == 0x0D
+                && bytes[5] == 0x0A
+                && bytes[6] == 0x1A
+                && bytes[7] == 0x0A;
+    }
+
+    private static String sanitizeNim(String nim) {
+        if (nim == null || nim.isBlank()) {
+            return "user";
+        }
+        String sanitized = nim.replaceAll("[^a-zA-Z0-9_-]", "");
+        if (sanitized.isEmpty()) {
+            return "user";
+        }
+        return sanitized.length() > 40 ? sanitized.substring(0, 40) : sanitized;
     }
 }

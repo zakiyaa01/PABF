@@ -81,6 +81,34 @@ public class TokenRevocationService {
         pruneAndPersist();
     }
 
+    /**
+     * Mengonsumsi dan mencabut token secara atomik (check-and-set dalam satu critical section).
+     * Mencegah race condition (TOCTOU) saat dua atau lebih request /api/auth/refresh
+     * menggunakan Refresh Token yang sama secara bersamaan.
+     *
+     * @return true jika token belum pernah dicabut/dikonsumsi dan kini berhasil dikonsumsi;
+     *         false jika token kosong atau sudah dicabut/dikonsumsi sebelumnya.
+     */
+    public synchronized boolean tryConsumeTokenOnce(String rawJwt, long expirationEpochMs) {
+        if (rawJwt == null || rawJwt.isBlank()) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        String hash = sha256Hex(rawJwt.trim());
+        Long existingExp = revokedTokenHashes.get(hash);
+        if (existingExp != null) {
+            if (existingExp > now) {
+                return false;
+            }
+            revokedTokenHashes.remove(hash);
+        }
+
+        long exp = expirationEpochMs > now ? expirationEpochMs : (now + 604_800_000L);
+        revokedTokenHashes.put(hash, exp);
+        pruneAndPersist();
+        return true;
+    }
+
     public synchronized void revokeAllUserTokensBefore(Integer userId, long cutoffEpochMs) {
         if (userId == null) return;
         userRevokedBeforeMs.merge(userId, cutoffEpochMs, Math::max);

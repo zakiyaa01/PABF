@@ -38,6 +38,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             String jwt = getJwtFromRequest(request);
 
             if (StringUtils.hasText(jwt) && tokenProvider.validateToken(jwt)) {
+                // 0. Pastikan hanya Access Token yang diterima untuk mengakses API (tolak Refresh Token / token tanpa tipe)
+                if (!tokenProvider.isAccessToken(jwt)) {
+                    writeUnauthorized(response, "Jenis token tidak valid untuk akses API. Gunakan Access Token yang sah.");
+                    return;
+                }
+
                 // 1. Tolak JWT yang sudah dicabut melalui Logout (persisten lintas restart)
                 if (tokenRevocationService.isTokenRevoked(jwt)) {
                     writeUnauthorized(response, "Sesi telah berakhir (logout). Silakan login kembali.");

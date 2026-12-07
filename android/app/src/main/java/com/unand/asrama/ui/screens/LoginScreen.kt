@@ -18,6 +18,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unand.asrama.BuildConfig
 import com.unand.asrama.ui.theme.RoyalBlue
 import com.unand.asrama.ui.theme.UnandGold
 
@@ -29,8 +30,8 @@ fun LoginScreen(
     isLoading: Boolean,
     errorMessage: String?
 ) {
-    var identifier by remember { mutableStateOf("2211521001") }
-    var password by remember { mutableStateOf("penghuni123") }
+    var identifier by remember { mutableStateOf(if (BuildConfig.DEBUG) BuildConfig.DEV_DEMO_IDENTIFIER else "") }
+    var password by remember { mutableStateOf(if (BuildConfig.DEBUG) BuildConfig.DEV_DEMO_PASSWORD else "") }
 
     Column(
         modifier = Modifier

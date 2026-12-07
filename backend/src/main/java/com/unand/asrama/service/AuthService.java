@@ -68,19 +68,21 @@ public class AuthService {
             throw new RuntimeException("Akun Anda sedang dinonaktifkan oleh Administrator Asrama.");
         }
 
-        // Biometric login bypasses password verification if verified by BiometricPrompt
+        // Nonaktifkan jalur login biometrik berbasis flag klien karena belum ada
+        // mekanisme bukti biometrik yang dapat diverifikasi secara kriptografis oleh backend.
         if (Boolean.TRUE.equals(request.getIsBiometric())) {
-            if (user.getDeviceId() != null && request.getDeviceId() != null && !user.getDeviceId().equals(request.getDeviceId())) {
-                throw new RuntimeException("Autentikasi Biometrik gagal! Perangkat tidak terdaftar untuk akun ini.");
-            }
-        } else {
-            // Verify Password
-            boolean matches = passwordEncoder.matches(request.getPassword(), user.getPassword()) ||
-                              request.getPassword().equals(user.getPassword());
+            throw new RuntimeException(
+                    "Autentikasi biometrik belum didukung tanpa verifikasi kriptografis server. Silakan login menggunakan kata sandi Anda."
+            );
+        }
 
-            if (!matches) {
-                throw new RuntimeException("Password yang Anda masukkan salah!");
-            }
+        if (request.getPassword() == null || request.getPassword().isEmpty()) {
+            throw new RuntimeException("Kata sandi wajib diisi!");
+        }
+
+        // Verify Password (hanya BCrypt melalui PasswordEncoder, tanpa fallback plaintext)
+        if (!verifyBcryptPassword(request.getPassword(), user.getPassword())) {
+            throw new RuntimeException("Password yang Anda masukkan salah!");
         }
 
         // Single-Device Lock: Device Binding Logic
@@ -105,8 +107,17 @@ public class AuthService {
     }
 
     public LoginResponse refreshToken(String refreshToken) {
-        if (!tokenProvider.validateToken(refreshToken) || tokenRevocationService.isTokenRevoked(refreshToken)) {
+        if (refreshToken == null || refreshToken.isBlank() || !tokenProvider.validateToken(refreshToken)) {
             throw new RuntimeException("Refresh token tidak valid atau telah kedaluwarsa!");
+        }
+
+        // Pastikan hanya Refresh Token yang diterima pada endpoint refresh (tolak Access Token)
+        if (!tokenProvider.isRefreshToken(refreshToken)) {
+            throw new RuntimeException("Jenis token tidak valid! Hanya Refresh Token yang dapat digunakan untuk memperbarui sesi.");
+        }
+
+        if (tokenRevocationService.isTokenRevoked(refreshToken)) {
+            throw new RuntimeException("Refresh token sudah dicabut atau telah digunakan sebelumnya!");
         }
 
         Integer userId = tokenProvider.getUserIdFromToken(refreshToken);
@@ -119,8 +130,25 @@ public class AuthService {
 
         String tokenPwdVer = tokenProvider.getPasswordVersionFromToken(refreshToken);
         String currentPwdVer = tokenProvider.computePasswordVersion(user.getPassword());
-        if (tokenPwdVer != null && !tokenPwdVer.isEmpty() && !tokenPwdVer.equals(currentPwdVer)) {
-            throw new RuntimeException("Kata sandi telah diubah. Silakan login kembali!");
+        if (tokenPwdVer != null && !tokenPwdVer.isEmpty()) {
+            if (!tokenPwdVer.equals(currentPwdVer)) {
+                throw new RuntimeException("Kata sandi telah diubah. Silakan login kembali!");
+            }
+        } else {
+            Long iatMs = tokenProvider.getIssuedAtEpochMs(refreshToken);
+            if (tokenRevocationService.isUserTokenRevoked(user.getId(), iatMs)) {
+                throw new RuntimeException("Sesi telah dicabut karena perubahan kata sandi. Silakan login kembali!");
+            }
+        }
+
+        // Rotasi Refresh Token atomik: pastikan hanya SATU request paralel yang berhasil mengonsumsi token lama
+        Long oldExpMs = tokenProvider.getExpirationEpochMs(refreshToken);
+        boolean consumed = tokenRevocationService.tryConsumeTokenOnce(
+                refreshToken,
+                oldExpMs != null ? oldExpMs : (System.currentTimeMillis() + 604_800_000L)
+        );
+        if (!consumed) {
+            throw new RuntimeException("Refresh token sudah dicabut atau telah digunakan sebelumnya!");
         }
 
         String newAccessToken = tokenProvider.generateAccessToken(user);
@@ -187,9 +215,7 @@ public class AuthService {
         validateNewPassword(newPassword);
 
         User user = getUserById(authUserId);
-        boolean matchesOld = passwordEncoder.matches(oldPassword, user.getPassword())
-                || oldPassword.equals(user.getPassword());
-        if (!matchesOld) {
+        if (!verifyBcryptPassword(oldPassword, user.getPassword())) {
             throw new IllegalArgumentException("Kata sandi lama yang Anda masukkan salah!");
         }
         if (oldPassword.equals(newPassword)) {
@@ -284,9 +310,23 @@ public class AuthService {
         tokenRevocationService.revokeAllUserTokensBefore(user.getId(), System.currentTimeMillis());
     }
 
+    private boolean verifyBcryptPassword(String rawPassword, String storedHash) {
+        if (rawPassword == null || storedHash == null || !isBcryptHash(storedHash)) {
+            return false;
+        }
+        return passwordEncoder.matches(rawPassword, storedHash);
+    }
+
+    private boolean isBcryptHash(String value) {
+        return value.startsWith("$2a$") || value.startsWith("$2b$") || value.startsWith("$2y$");
+    }
+
     private void validateNewPassword(String newPassword) {
-        if (newPassword == null || newPassword.length() < 6) {
-            throw new IllegalArgumentException("Kata sandi baru minimal harus 6 karakter!");
+        if (newPassword == null || newPassword.isBlank()) {
+            throw new IllegalArgumentException("Kata sandi baru wajib diisi dan tidak boleh hanya berisi spasi!");
+        }
+        if (newPassword.trim().length() < 6) {
+            throw new IllegalArgumentException("Kata sandi baru minimal harus 6 karakter (tanpa mengandalkan spasi di awal/akhir)!");
         }
         if (newPassword.length() > 128) {
             throw new IllegalArgumentException("Kata sandi baru maksimal 128 karakter!");

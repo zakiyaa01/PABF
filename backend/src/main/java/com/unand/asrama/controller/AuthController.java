@@ -4,11 +4,15 @@ import com.unand.asrama.dto.ApiResponse;
 import com.unand.asrama.dto.LoginRequest;
 import com.unand.asrama.dto.LoginResponse;
 import com.unand.asrama.entity.User;
+import com.unand.asrama.security.AuthRateLimitService;
+import com.unand.asrama.security.ClientIpResolver;
 import com.unand.asrama.service.AuthService;
 import com.unand.asrama.service.MasterDataService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
@@ -17,7 +21,6 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/auth")
-@CrossOrigin(origins = "*")
 public class AuthController {
 
     @Autowired
@@ -26,10 +29,30 @@ public class AuthController {
     @Autowired
     private MasterDataService masterDataService;
 
+    @Autowired
+    private AuthRateLimitService authRateLimitService;
+
+    @Autowired
+    private ClientIpResolver clientIpResolver;
+
     @PostMapping("/login")
-    public ResponseEntity<ApiResponse<LoginResponse>> login(@Valid @RequestBody LoginRequest request) {
+    public ResponseEntity<ApiResponse<LoginResponse>> login(
+            @Valid @RequestBody LoginRequest request,
+            HttpServletRequest servletRequest
+    ) {
+        String clientIp = clientIpResolver.resolveClientIp(servletRequest);
+        AuthRateLimitService.RateLimitDecision decision =
+                authRateLimitService.checkAndConsumeLogin(clientIp, request.getIdentifier());
+        if (!decision.isAllowed()) {
+            return buildTooManyRequestsResponse(
+                    "Terlalu banyak percobaan login. Silakan coba lagi dalam "
+                            + decision.getRetryAfterSeconds() + " detik.",
+                    decision.getRetryAfterSeconds()
+            );
+        }
         try {
             LoginResponse response = authService.login(request);
+            authRateLimitService.resetLoginAccountLimit(clientIp, request.getIdentifier());
             return ResponseEntity.ok(ApiResponse.success("Login berhasil! Selamat datang di SIA-Asrama UNAND.", response));
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
@@ -65,9 +88,22 @@ public class AuthController {
     }
 
     @PostMapping("/forgot-password")
-    public ResponseEntity<ApiResponse<String>> forgotPassword(@RequestBody Map<String, String> payload) {
+    public ResponseEntity<ApiResponse<String>> forgotPassword(
+            @RequestBody Map<String, String> payload,
+            HttpServletRequest servletRequest
+    ) {
+        String email = payload != null ? payload.get("email") : null;
+        String clientIp = clientIpResolver.resolveClientIp(servletRequest);
+        AuthRateLimitService.RateLimitDecision decision =
+                authRateLimitService.checkAndConsumeForgotPassword(clientIp, email);
+        if (!decision.isAllowed()) {
+            return buildTooManyRequestsResponse(
+                    "Terlalu banyak permintaan pemulihan kata sandi. Silakan coba lagi dalam "
+                            + decision.getRetryAfterSeconds() + " detik.",
+                    decision.getRetryAfterSeconds()
+            );
+        }
         try {
-            String email = payload != null ? payload.get("email") : null;
             authService.requestPasswordReset(email);
             return ResponseEntity.ok(ApiResponse.success(
                     "Jika alamat email terdaftar dan akun Anda aktif, instruksi pemulihan kata sandi akan dikirim ke email tersebut.",
@@ -85,10 +121,23 @@ public class AuthController {
     }
 
     @PostMapping("/reset-password")
-    public ResponseEntity<ApiResponse<String>> resetPassword(@RequestBody Map<String, String> payload) {
+    public ResponseEntity<ApiResponse<String>> resetPassword(
+            @RequestBody Map<String, String> payload,
+            HttpServletRequest servletRequest
+    ) {
+        String token = payload != null ? payload.get("token") : null;
+        String newPassword = payload != null ? payload.get("newPassword") : null;
+        String clientIp = clientIpResolver.resolveClientIp(servletRequest);
+        AuthRateLimitService.RateLimitDecision decision =
+                authRateLimitService.checkAndConsumeResetPassword(clientIp, token);
+        if (!decision.isAllowed()) {
+            return buildTooManyRequestsResponse(
+                    "Terlalu banyak percobaan reset kata sandi. Silakan coba lagi dalam "
+                            + decision.getRetryAfterSeconds() + " detik.",
+                    decision.getRetryAfterSeconds()
+            );
+        }
         try {
-            String token = payload != null ? payload.get("token") : null;
-            String newPassword = payload != null ? payload.get("newPassword") : null;
             authService.resetPasswordWithToken(token, newPassword);
             return ResponseEntity.ok(ApiResponse.success(
                     "Kata sandi berhasil direset! Silakan login menggunakan kata sandi baru Anda.",
@@ -241,5 +290,11 @@ public class AuthController {
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
         }
+    }
+
+    private <T> ResponseEntity<ApiResponse<T>> buildTooManyRequestsResponse(String message, long retryAfterSeconds) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(Math.max(1L, retryAfterSeconds)))
+                .body(ApiResponse.error(message));
     }
 }

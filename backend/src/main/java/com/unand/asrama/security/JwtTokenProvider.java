@@ -3,6 +3,7 @@ package com.unand.asrama.security;
 import com.unand.asrama.entity.User;
 import io.jsonwebtoken.*;
 import io.jsonwebtoken.security.Keys;
+import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -11,11 +12,16 @@ import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 
 @Component
 public class JwtTokenProvider {
 
-    @Value("${app.jwt.secret:SIAAsramaUnandEnterpriseSecurityJwtSecretKey2026VeryLongSuperSecretKeyForHmacSha256}")
+    public static final String CLAIM_TOKEN_TYPE = "tokenType";
+    public static final String TOKEN_TYPE_ACCESS = "ACCESS";
+    public static final String TOKEN_TYPE_REFRESH = "REFRESH";
+
+    @Value("${app.jwt.secret}")
     private String jwtSecret;
 
     @Value("${app.jwt.access-expiration-ms:7200000}")
@@ -24,7 +30,26 @@ public class JwtTokenProvider {
     @Value("${app.jwt.refresh-expiration-ms:604800000}")
     private long jwtRefreshExpirationMs; // 7 days
 
+    @PostConstruct
+    public void validateConfiguration() {
+        validateJwtSecret();
+    }
+
+    private void validateJwtSecret() {
+        if (jwtSecret == null || jwtSecret.isBlank()) {
+            throw new IllegalStateException(
+                    "Konfigurasi JWT_SECRET wajib diisi melalui environment variable dan tidak boleh kosong."
+            );
+        }
+        if (jwtSecret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException(
+                    "Konfigurasi JWT_SECRET terlalu pendek; minimal 32 byte diperlukan untuk HMAC-SHA256."
+            );
+        }
+    }
+
     private SecretKey getSigningKey() {
+        validateJwtSecret();
         byte[] keyBytes = jwtSecret.getBytes(StandardCharsets.UTF_8);
         return Keys.hmacShaKeyFor(keyBytes);
     }
@@ -37,12 +62,14 @@ public class JwtTokenProvider {
         claims.put("role", user.getRole().name());
         claims.put("deviceId", user.getDeviceId());
         claims.put("pwdVer", computePasswordVersion(user.getPassword()));
+        claims.put(CLAIM_TOKEN_TYPE, TOKEN_TYPE_ACCESS);
 
         Date now = new Date();
         Date expiryDate = new Date(now.getTime() + jwtAccessExpirationMs);
 
         return Jwts.builder()
                 .setClaims(claims)
+                .setId(UUID.randomUUID().toString())
                 .setSubject(user.getEmail())
                 .setIssuedAt(now)
                 .setExpiration(expiryDate)
@@ -55,9 +82,10 @@ public class JwtTokenProvider {
         Date expiryDate = new Date(now.getTime() + jwtRefreshExpirationMs);
 
         return Jwts.builder()
+                .setId(UUID.randomUUID().toString())
                 .setSubject(user.getEmail())
                 .claim("id", user.getId())
-                .claim("tokenType", "REFRESH")
+                .claim(CLAIM_TOKEN_TYPE, TOKEN_TYPE_REFRESH)
                 .claim("pwdVer", computePasswordVersion(user.getPassword()))
                 .setIssuedAt(now)
                 .setExpiration(expiryDate)
@@ -97,6 +125,19 @@ public class JwtTokenProvider {
     public String getRoleFromToken(String token) {
         Object role = getClaimsFromToken(token).get("role");
         return role != null ? role.toString() : null;
+    }
+
+    public String getTokenTypeFromToken(String token) {
+        Object tokenType = getClaimsFromToken(token).get(CLAIM_TOKEN_TYPE);
+        return tokenType != null ? tokenType.toString() : null;
+    }
+
+    public boolean isAccessToken(String token) {
+        return TOKEN_TYPE_ACCESS.equals(getTokenTypeFromToken(token));
+    }
+
+    public boolean isRefreshToken(String token) {
+        return TOKEN_TYPE_REFRESH.equals(getTokenTypeFromToken(token));
     }
 
     public String getPasswordVersionFromToken(String token) {
